@@ -131,7 +131,7 @@ Tải dataset từ Kaggle:
 https://www.kaggle.com/datasets/maitam/vietnamese-traffic-signs
 
 ```bash
-python src/download_dataset.py
+python scripts/download_dataset.py
 ```
 
 Đảm bảo các file sau tồn tại:
