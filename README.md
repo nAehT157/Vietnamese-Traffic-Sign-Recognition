@@ -79,7 +79,7 @@ Project/
 │                       ├── classes_en.txt
 │                       └── classes_vie.txt
 │
-├── src/
+├── scripts/
 │   └── preprocessing_yolo.py
 │
 ├── requirements.txt
@@ -169,7 +169,7 @@ Albumentations được sử dụng để cập nhật Bounding Box sau các ph�
 Từ thư mục gốc dự án:
 
 ```bash
-python src/preprocessing_yolo.py
+python scripts/preprocessing_yolo.py
 ```
 
 ### Kết quả đầu ra
