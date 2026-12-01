@@ -1,0 +1,26 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: vn-tsr-backend
+    ports:
+      - "${API_PORT:-5050}:5050"
+    environment:
+      - API_HOST=0.0.0.0
+      - API_PORT=5050
+      - CORS_ORIGINS=*
+    volumes:
+      - ./backend/models:/app/backend/models
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: vn-tsr-frontend
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
