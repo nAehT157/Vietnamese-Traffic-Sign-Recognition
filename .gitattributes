@@ -1,0 +1,2 @@
+# Preserve the original bytes of the published Kaggle dataset.
+dataset/maitam/vietnamese-traffic-signs/versions/8/archive/** -text

@@ -225,6 +225,8 @@ __marimo__/
 # Local datasets and YOLO artifacts
 /dataset/*
 !/dataset/README.md
+!/dataset/maitam/
+/dataset/maitam/**/.complete/
 /preprocessing_output/
 /runs/
 /*.pt
