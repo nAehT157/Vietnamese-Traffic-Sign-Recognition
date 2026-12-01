@@ -1,0 +1,27 @@
+19. Ứng dụng nhận dạng biển báo giao thông Việt Nam
+Mô tả: Phân loại các biển báo đường bộ Việt Nam (dừng lại, cấm rẽ trái, tốc độ...).
+Nhiệm vụ: Recognition (Classification).
+Dataset:
+● 🔗 Vietnamese Traffic Sign Dataset
+Ứng dụng gợi ý: Web demo cho phép người dùng upload ảnh biển báo.
+Mở rộng: Kết hợp camera xe máy/xe hơi giả lập.
+
+STT	NỘI DUNG
+1. Giải pháp và cài đặt xử lý ảnh: 110 điểm (tối đa 40đ/sinh viên)	
+1.1	Phân tích bài toán, đặc điểm ảnh đầu vào (nguồn ảnh, kích thước, kênh màu, điều kiện chụp) và xây dựng sơ đồ pipeline tổng thể: ảnh đầu vào --> tiền xử lý --> phân đoạn/trích đặc trưng  nhận dạng/phân tích --> kết quả đầu ra
+1.2	Cài đặt các bước tiền xử lý và tăng cường ảnh (khử nhiễu, cân bằng histogram, chuẩn hóa, biến đổi hình học, augmentation…) có minh họa ảnh trước/sau và giải thích lý do chọn kỹ thuật
+1.3	Cài đặt thành công kỹ thuật/mô hình xử lý ảnh chính của đề tài (lọc, phát hiện biên, phân đoạn, trích đặc trưng, phát hiện/nhận dạng đối tượng, CNN…), giải thích được nguyên lý và tham số quan trọng
+1.4	Đề xuất và triển khai cải tiến so với phương pháp gốc (thêm bước xử lý, thay đổi đặc trưng, tinh chỉnh mô hình, kết hợp phương pháp truyền thống và học sâu…)
+1.5	Xây dựng giao diện/chương trình demo cho phép người dùng nạp ảnh, video hoặc camera, hiển thị kết quả và các ảnh trung gian của từng bước xử lý
+2. Thực nghiệm và đánh giá: 110 điểm (tối đa 40đ/sinh viên)	
+2.1	Xây dựng bộ dữ liệu ảnh phù hợp: nguồn, số lượng, gán nhãn, phân chia train/validation/test, thống kê phân bố lớp
+2.2	Thực hiện thực nghiệm và thu thập kết quả bằng độ đo phù hợp với bài toán (PSNR/SSIM, IoU/Dice, Precision/Recall/F1, mAP, Accuracy, tốc độ FPS…)
+2.3	Phân tích kết quả định lượng và định tính: ma trận nhầm lẫn, ảnh minh họa trường hợp đúng/sai, phân tích nguyên nhân các trường hợp thất bại
+2.4	So sánh với phương pháp tham chiếu (baseline): phương pháp xử lý ảnh truyền thống, mô hình gốc chưa cải tiến hoặc công trình đã công bố
+2.5	Đánh giá độ bền vững và mở rộng: ảnh trong điều kiện khác (ánh sáng, nhiễu, mờ, góc chụp, độ phân giải), bộ dữ liệu khác, hoặc thí nghiệm loại bỏ từng thành phần (ablation)
+3. Báo cáo đồ án: 110 điểm (tối đa 40đ/sinh viên)	
+3.1	Báo cáo đầy đủ các nội dung theo yêu cầu (Giới thiệu, Cơ sở lý thuyết xử lý ảnh, Phương pháp đề xuất, Thực nghiệm, Kết luận và hướng phát triển, Tài liệu tham khảo)
+3.2	Nội dung báo cáo thể hiện rõ quá trình khảo sát, xây dựng và đánh giá giải pháp
+3.3	Hình ảnh minh họa từng bước xử lý, sơ đồ, bảng biểu, thuật toán và kết quả thực nghiệm rõ nét, có đánh số và chú thích đầy đủ
+3.4	Trích dẫn và tài liệu tham khảo đầy đủ, đúng quy cách (IEEE hoặc APA), có trích dẫn trong nội dung
+3.5	Hình thức trình bày báo cáo đúng quy định và đảm bảo tính học thuật
