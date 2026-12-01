@@ -1,0 +1,59 @@
+/* Design Tokens — Expressway Gantry & Optical Proofing Bench */
+
+:root {
+  /* Expressway Gantry Chrome */
+  --gantry-bg: #0b3b2e;
+  --gantry-bg-deep: #072920;
+  --gantry-surface: #114c3c;
+  --gantry-border: #256b57;
+  --gantry-fg: #f0fdf7;
+  --gantry-fg-muted: #bce5d6;
+  --gantry-reflective: #ffffff;
+
+  /* Optical Light-Table Surfaces */
+  --bench-bg: #f2f5f3;
+  --panel-bg: #ffffff;
+  --panel-subtle: #e8eeeb;
+  --well-bg: #141917;
+  --well-border: #2a3430;
+  --well-fg: #eef5f2;
+  --well-fg-muted: #b8ccc4;
+
+  /* Ink & Borders (All contrast ratios >= 4.5:1 on paired surfaces) */
+  --ink-primary: #101a17;
+  --ink-secondary: #354741;
+  --ink-tertiary: #465a53;
+  --border-hairline: #cad5d0;
+  --border-strong: #92a69d;
+
+  /* Action & Quarantined QCVN 41:2019 Signal Colors */
+  --action-primary: #0b3b2e;
+  --action-hover: #125442;
+  --signal-red: #c81e1e;
+  --signal-red-tint: #fef2f2;
+  --signal-red-border: #f5bcbc;
+  --signal-blue: #0050a8;
+  --signal-blue-tint: #eff6ff;
+  --signal-blue-border: #b9d5f8;
+  --signal-amber: #92400e;
+  --signal-amber-tint: #fffbeb;
+  --signal-amber-border: #f5d487;
+  --signal-emerald-tint: #ecfdf5;
+
+  /* Typography Scale (>= 1.25x clear step, minimum 12px) */
+  --font-sans: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.875rem;     /* 14px */
+  --text-base: 0.9375rem;  /* 15px */
+  --text-md: 1rem;         /* 16px - h3 */
+  --text-lg: 1.1875rem;    /* 19px - h2 */
+  --text-xl: 1.5625rem;    /* 25px - h1 (1.31x over h2) */
+
+  /* Radii & Motion */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}

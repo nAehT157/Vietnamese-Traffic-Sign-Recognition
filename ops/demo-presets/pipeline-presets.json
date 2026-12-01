@@ -1,0 +1,55 @@
+{
+  "presets": [
+    {
+      "id": "standard_yolo_preprocess",
+      "name": "Chuẩn tiền xử lý đồ án (preprocessing_yolo.py)",
+      "params": {
+        "enable_bilateral": true,
+        "bilateral_d": 5,
+        "sigma_color": 40,
+        "sigma_space": 40,
+        "enable_clahe": true,
+        "clahe_clip": 2.0,
+        "clahe_grid": 8,
+        "noise_sigma": 0,
+        "blur_kernel": 1,
+        "brightness_shift": 0,
+        "rotate_deg": 0
+      }
+    },
+    {
+      "id": "night_low_light_recovery",
+      "name": "Cứu sáng chiều tối / thiếu sáng mạnh",
+      "params": {
+        "enable_bilateral": true,
+        "bilateral_d": 7,
+        "sigma_color": 55,
+        "sigma_space": 55,
+        "enable_clahe": true,
+        "clahe_clip": 3.5,
+        "clahe_grid": 8,
+        "noise_sigma": 7.5,
+        "blur_kernel": 1,
+        "brightness_shift": -35,
+        "rotate_deg": 0
+      }
+    },
+    {
+      "id": "heavy_sensor_noise",
+      "name": "Khử nhiễu cảm biến cao vẫn giữ biên biển báo",
+      "params": {
+        "enable_bilateral": true,
+        "bilateral_d": 9,
+        "sigma_color": 75,
+        "sigma_space": 75,
+        "enable_clahe": true,
+        "clahe_clip": 2.0,
+        "clahe_grid": 8,
+        "noise_sigma": 22.5,
+        "blur_kernel": 3,
+        "brightness_shift": 0,
+        "rotate_deg": 4
+      }
+    }
+  ]
+}
