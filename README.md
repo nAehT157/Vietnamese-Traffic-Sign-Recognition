@@ -184,6 +184,17 @@ Sau khi chạy thành công, chương trình tạo thư mục `preprocessing_out
 - `yolo_final/`: Dataset YOLO tổng hợp phục vụ huấn luyện.
 - `data.yaml`: File cấu hình dataset YOLO.
 
+### Huấn luyện YOLOv8n
+
+Sau khi tải và tiền xử lý dữ liệu, chạy huấn luyện bằng cấu hình `preprocessing_output/data.yaml`:
+
+```bash
+python -m pip install -r requirement.txt
+python scripts/train_yolo.py --epochs 20 --imgsz 640 --batch 12 --workers 2
+```
+
+Script đánh giá checkpoint tốt nhất trên tập test và xuất `backend/models/best.pt` cùng `backend/models/metrics.json`. Checkpoint đi kèm được huấn luyện cho 52 lớp và đạt mAP@50 **97,57%**, mAP@50–95 **72,22%** trên 639 ảnh test.
+
 ## 7. Các tham số cấu hình
 
 Các thông số có thể được điều chỉnh trực tiếp trong `preprocessing_yolo.py`.

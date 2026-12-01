@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local datasets and YOLO artifacts
+/dataset/
+/preprocessing_output/
+/runs/
+/*.pt
+/backend/models/*.pt
+!/backend/models/best.pt
