@@ -1,9 +1,0 @@
-opencv-python
-numpy
-matplotlib
-albumentations==1.4.24
-tqdm
-pyyaml
-pillow
-kagglehub>=0.3.0
-ultralytics>=8.3.0

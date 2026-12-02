@@ -81,7 +81,6 @@ Dự án tuân thủ cấu trúc phân tách rõ ràng giữa giao diện, dịc
 │   ├── Dockerfile
 │   └── index.html
 │
-├── dataset/                     # Quy chuẩn lưu trữ bộ dữ liệu Kaggle Vietnamese Traffic Signs
 ├── docs/                        # Kiến trúc, Kịch bản bảo vệ (DEMO_RUNBOOK), Đặc tả API & Học liệu môn học
 │   ├── assets/screenshots/      # Ảnh chụp giao diện desktop
 │   └── course-materials/        # Đề cương đồ án và bài giảng PDF gốc
@@ -176,6 +175,8 @@ Tất cả endpoint được định tuyến dưới tiền tố `/api/v1` và h
 
 ## 7. Bộ dữ liệu & Trọng số mô hình
 
+> Repository không phân phối kèm `dataset/` hoặc `preprocessing_output/`. Hai thư mục này chỉ được tạo cục bộ khi cần huấn luyện và đã được loại khỏi Git/Docker context.
+
 ### Nguồn dữ liệu
 
 - **Nguồn:** [Vietnam Traffic Signs, bản 8](https://www.kaggle.com/datasets/maitam/vietnamese-traffic-signs/versions/8), do [maitam](https://www.kaggle.com/maitam) công bố trên Kaggle.
@@ -196,7 +197,7 @@ dataset/
     └── classes_vie.txt
 ```
 
-Nếu chưa có `archive/`, chạy `scripts/download_dataset.py`. Sau đó chạy `scripts/preprocessing_yolo.py` để tạo `preprocessing_output/yolo_final/` và `data.yaml`.
+Để tạo cấu trúc trên ở máy cục bộ, chạy `scripts/download_dataset.py`. Sau đó chạy `scripts/preprocessing_yolo.py` để tạo `preprocessing_output/yolo_final/` và `data.yaml`.
 
 ### Trọng số mô hình
 
@@ -339,4 +340,4 @@ Chạy bộ kiểm thử tự động xác nhận API và độ chính xác nh�
 .\.venv\Scripts\python.exe backend\tests\test_vision_api.py
 ```
 
-`README.md` là tài liệu dự án duy nhất và đã hợp nhất kiến trúc, REST API, kịch bản demo, quy ước dataset/trọng số, hồ sơ sản phẩm và hệ thống thiết kế. Các tài liệu kỹ thuật thuộc công cụ phát triển trong `.agents/` và README của mã nguồn tham khảo được giữ độc lập vì không thuộc tài liệu vận hành của VN-TSR.
+`README.md` là tài liệu trung tâm, hợp nhất kiến trúc, REST API, kịch bản demo, quy ước dataset/trọng số, hồ sơ sản phẩm và hệ thống thiết kế của VN-TSR.

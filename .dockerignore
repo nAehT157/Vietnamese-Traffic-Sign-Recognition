@@ -2,6 +2,9 @@
 __pycache__/
 *.pyc
 .git/
+.agents/
+.codex/
 .impeccable/
 runs/
-dataset/maitam/
+dataset/
+preprocessing_output/

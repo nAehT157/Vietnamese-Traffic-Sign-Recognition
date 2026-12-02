@@ -1,7 +1,0 @@
-opencv-python
-numpy
-matplotlib
-albumentations==1.4.24
-tqdm
-pyyaml
-pillow

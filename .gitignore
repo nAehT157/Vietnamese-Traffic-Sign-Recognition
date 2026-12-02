@@ -223,21 +223,14 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Local datasets and YOLO artifacts
-/dataset/*
-!/dataset/README.md
-!/dataset/maitam/
-/dataset/maitam/**/.complete/
+/dataset/
 /preprocessing_output/
 /runs/
 /*.pt
 /backend/models/*.pt
 !/backend/models/best.pt
 
-# Local design tool state
-**/.impeccable/config.local.json
-**/.impeccable/hook.cache.json
-**/.impeccable/hook.pending.json
-**/.impeccable/*.png
-**/.impeccable/review/
-**/.impeccable/questions/
-**/.impeccable/live/
+# Local coding/design tool state
+/.agents/
+/.codex/
+/.impeccable/
