@@ -15,15 +15,8 @@
   <header class="gantry-header">
     <div class="gantry-inner">
       <div class="gantry-brand">
-        <h1 class="gantry-title">Nhận dạng Biển báo Giao thông Việt Nam</h1>
-        <span class="highway-shield">
-          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
-            <path d="M2 17l10 5 10-5"/>
-            <path d="M2 12l10 5 10-5"/>
-          </svg>
-          ĐỀ TÀI 19
-        </span>
+        <span class="gantry-wordmark">VN-TSR</span>
+        <h1 class="gantry-title">Nhận dạng biển báo giao thông Việt Nam</h1>
       </div>
 
       <nav class="gantry-nav" role="tablist" aria-label="Chế độ làm việc">
@@ -32,22 +25,22 @@
             <rect x="3" y="3" width="18" height="18" rx="2"/>
             <line x1="12" y1="3" x2="12" y2="21"/>
           </svg>
-          Phòng thí nghiệm Pipeline
+          Phòng thí nghiệm
         </button>
-        <button type="button" class="nav-tab" role="tab" id="tab-btn-camera" aria-selected="false" aria-controls="view-camera" data-view="camera">
+        <button type="button" class="nav-tab" role="tab" id="tab-btn-camera" aria-selected="false" aria-controls="view-camera" data-view="camera" tabindex="-1">
           <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
             <polygon points="23 7 16 12 23 17 23 7"/>
             <rect x="1" y="5" width="15" height="14" rx="2"/>
           </svg>
-          Video, Webcam &amp; Hành trình
+          Camera &amp; video
         </button>
-        <button type="button" class="nav-tab" role="tab" id="tab-btn-analytics" aria-selected="false" aria-controls="view-analytics" data-view="analytics">
+        <button type="button" class="nav-tab" role="tab" id="tab-btn-analytics" aria-selected="false" aria-controls="view-analytics" data-view="analytics" tabindex="-1">
           <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
             <line x1="18" y1="20" x2="18" y2="10"/>
             <line x1="12" y1="20" x2="12" y2="4"/>
             <line x1="6" y1="20" x2="6" y2="14"/>
           </svg>
-          Thực nghiệm &amp; Danh mục QCVN
+          Thực nghiệm &amp; QCVN
         </button>
       </nav>
 
@@ -62,51 +55,98 @@
   </header>
 
   <!-- Signature 5-Stage Expressway Pipeline Route Strip -->
-  <section class="route-strip" aria-label="Chuỗi 5 bước xử lý ảnh trung gian">
+  <section class="route-strip" id="labRouteStrip" aria-label="Chuỗi 5 bước xử lý ảnh trung gian">
     <div class="route-strip-inner" id="pipelineRouteStrip">
       <button type="button" class="stage-node" data-stage-index="0" aria-pressed="false">
-        <span class="stage-node-top">
-          <span class="stage-code-group"><span class="cell-indicator" aria-hidden="true"></span>S0 · INPUT</span>
-          <span class="stage-metric-chip" id="stageChip0">RGB</span>
+        <svg data-stage-icon="s0" class="stage-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+          <circle cx="8.5" cy="8.5" r="1.75"/>
+          <path d="M21 15.5l-5.5-5.5L4 21"/>
+          <path d="M14 14l2.5-2.5L21 16"/>
+        </svg>
+        <span class="stage-node-copy">
+          <span class="stage-node-top">
+            <span class="stage-code">S0</span>
+            <span class="stage-metric-chip" id="stageChip0">RGB</span>
+          </span>
+          <span class="stage-node-name">Ảnh đầu vào</span>
+          <span class="stage-node-sub" id="stageSub0">960×540 gốc</span>
         </span>
-        <span class="stage-node-name">Ảnh đầu vào</span>
-        <span class="stage-node-sub" id="stageSub0">960×540 gốc</span>
       </button>
 
       <button type="button" class="stage-node" data-stage-index="1" aria-pressed="false">
-        <span class="stage-node-top">
-          <span class="stage-code-group"><span class="cell-indicator" aria-hidden="true"></span>S1 · DENOISE</span>
-          <span class="stage-metric-chip" id="stageChip1">PSNR</span>
+        <svg data-stage-icon="s1" class="stage-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="3" y1="6" x2="21" y2="6"/>
+          <circle cx="9" cy="6" r="2.25"/>
+          <line x1="3" y1="12" x2="21" y2="12"/>
+          <circle cx="16" cy="12" r="2.25"/>
+          <path d="M3 18c3-2 5 2 9 0s6-2 9 0"/>
+        </svg>
+        <span class="stage-node-copy">
+          <span class="stage-node-top">
+            <span class="stage-code">S1</span>
+            <span class="stage-metric-chip" id="stageChip1">PSNR</span>
+          </span>
+          <span class="stage-node-name">Khử nhiễu Bilateral</span>
+          <span class="stage-node-sub" id="stageSub1">d=5, σC=40, σS=40</span>
         </span>
-        <span class="stage-node-name">Khử nhiễu Bilateral</span>
-        <span class="stage-node-sub" id="stageSub1">d=5, σC=40, σS=40</span>
       </button>
 
       <button type="button" class="stage-node" data-stage-index="2" aria-pressed="false">
-        <span class="stage-node-top">
-          <span class="stage-code-group"><span class="cell-indicator" aria-hidden="true"></span>S2 · CONTRAST</span>
-          <span class="stage-metric-chip" id="stageChip2">CLAHE</span>
+        <svg data-stage-icon="s2" class="stage-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M12 3v18"/>
+          <path d="M12 7l4 0"/>
+          <path d="M12 11l6 0"/>
+          <path d="M12 15l5 0"/>
+          <path d="M12 19l2 0"/>
+        </svg>
+        <span class="stage-node-copy">
+          <span class="stage-node-top">
+            <span class="stage-code">S2</span>
+            <span class="stage-metric-chip" id="stageChip2">CLAHE</span>
+          </span>
+          <span class="stage-node-name">Cân bằng LAB-CLAHE</span>
+          <span class="stage-node-sub" id="stageSub2">Clip=2.0, Grid=8×8</span>
         </span>
-        <span class="stage-node-name">Cân bằng LAB-CLAHE</span>
-        <span class="stage-node-sub" id="stageSub2">Clip=2.0, Grid=8×8</span>
       </button>
 
       <button type="button" class="stage-node" data-stage-index="3" aria-pressed="false">
-        <span class="stage-node-top">
-          <span class="stage-code-group"><span class="cell-indicator" aria-hidden="true"></span>S3 · SEGMENT</span>
-          <span class="stage-metric-chip" id="stageChip3">HSV</span>
+        <svg data-stage-icon="s3" class="stage-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 8V4h4"/>
+          <path d="M16 4h4v4"/>
+          <path d="M20 16v4h-4"/>
+          <path d="M8 20H4v-4"/>
+          <circle cx="12" cy="12" r="4.5" stroke-dasharray="2.5 2.5"/>
+          <circle cx="12" cy="12" r="1.5"/>
+        </svg>
+        <span class="stage-node-copy">
+          <span class="stage-node-top">
+            <span class="stage-code">S3</span>
+            <span class="stage-metric-chip" id="stageChip3">HSV</span>
+          </span>
+          <span class="stage-node-name">Phân đoạn HSV &amp; Biên</span>
+          <span class="stage-node-sub" id="stageSub3">HSV + Morph + Canny</span>
         </span>
-        <span class="stage-node-name">Phân đoạn HSV &amp; Biên</span>
-        <span class="stage-node-sub" id="stageSub3">HSV + Morph + Canny</span>
       </button>
 
       <button type="button" class="stage-node" data-stage-index="4" aria-pressed="true">
-        <span class="stage-node-top">
-          <span class="stage-code-group"><span class="cell-indicator" aria-hidden="true"></span>S4 · DETECT</span>
-          <span class="stage-metric-chip" id="stageChip4">KQ</span>
+        <svg data-stage-icon="s4" class="stage-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 7V4a1 1 0 0 1 1-1h3"/>
+          <path d="M17 3h3a1 1 0 0 1 1 1v3"/>
+          <path d="M21 17v3a1 1 0 0 1-1 1h-3"/>
+          <path d="M7 21H4a1 1 0 0 1-1-1v-3"/>
+          <circle cx="12" cy="12" r="5"/>
+          <path d="M10 12l1.5 1.5 3-3"/>
+        </svg>
+        <span class="stage-node-copy">
+          <span class="stage-node-top">
+            <span class="stage-code">S4</span>
+            <span class="stage-metric-chip" id="stageChip4">KQ</span>
+          </span>
+          <span class="stage-node-name">Nhận dạng biển báo</span>
+          <span class="stage-node-sub" id="stageSub4">YOLO / QCVN 41:2019</span>
         </span>
-        <span class="stage-node-name">Khoanh vùng &amp; Phân loại</span>
-        <span class="stage-node-sub" id="stageSub4">YOLO / QCVN 41:2019</span>
       </button>
     </div>
   </section>
@@ -118,7 +158,7 @@
         <!-- Left Rail -->
         <aside class="ruled-panel" aria-label="Nguồn ảnh và tham số xử lý">
           <div class="panel-header">
-            <h2>Nguồn ảnh &amp; Tham số</h2>
+            <h2>Nguồn ảnh</h2>
             <button type="button" class="btn btn-sm" id="resetParamsBtn" title="Khôi phục tham số chuẩn trong preprocessing_yolo.py">
               Đặt lại chuẩn
             </button>
@@ -127,161 +167,184 @@
           <div class="panel-section">
             <div class="upload-zone" id="uploadDropZone">
               <input type="file" id="imageFileInput" class="sr-only" accept="image/png,image/jpeg,image/webp,image/bmp">
+              <div class="source-preview" id="sourcePreview">
+                <div>
+                  <p class="source-label" id="currentSourceLabel" role="status">Chọn ảnh hoặc cảnh mẫu</p>
+                  <span class="source-resolution tabular" id="sourceResolution"></span>
+                </div>
+              </div>
               <div class="upload-actions">
-                <button type="button" class="btn btn-primary" id="runPipelineBtn">
-                  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <button type="button" class="btn btn-primary pipeline-action" id="runPipelineBtn" aria-describedby="currentSourceLabel" aria-keyshortcuts="Control+Enter Meta+Enter">
+                  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polygon points="5 3 19 12 5 21 5 3"/>
                   </svg>
-                  Thực thi Pipeline
+                  <span id="runPipelineLabel">Thực thi Pipeline</span>
+                  <kbd class="shortcut-hint" id="runShortcutHint" aria-hidden="true">Ctrl+Enter</kbd>
                 </button>
-                <button type="button" class="btn" id="chooseImageBtn">
+                <button type="button" class="btn" id="chooseImageBtn" aria-describedby="uploadHint">
                   <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                     <polyline points="17 8 12 3 7 8"/>
                     <line x1="12" y1="3" x2="12" y2="15"/>
                   </svg>
-                  Tải ảnh từ máy
+                  Chọn ảnh từ máy
                 </button>
               </div>
-              <p class="upload-hint" id="currentSourceLabel">Kéo thả tệp JPG/PNG hoặc chọn mẫu cảnh thử bên dưới</p>
+              <p class="upload-hint" id="uploadHint">Hoặc kéo thả ảnh vào khu vực này.</p>
             </div>
           </div>
 
+          <details class="panel-disclosure">
+            <summary>Cảnh mẫu</summary>
+            <div class="disclosure-content">
+              <div class="specimen-grid" id="specimenGrid"></div>
+            </div>
+          </details>
+
           <div class="panel-section">
-            <h3 class="section-heading">Bộ nhận diện &amp; Trọng số YOLO (.pt)</h3>
             <div class="control-group">
               <div class="control-label-row">
                 <label for="detectorModeSelect">Phương pháp suy luận</label>
               </div>
               <select id="detectorModeSelect" class="select-input">
-                <option value="hybrid" selected>Kết hợp: YOLO + Tiền xử lý OpenCV</option>
-                <option value="yolo">Thuần Ultralytics YOLO (.pt)</option>
-                <option value="opencv">Baseline: OpenCV HSV + Hình học QCVN</option>
+                <option value="hybrid" selected>Hybrid · YOLO + OpenCV</option>
+                <option value="yolo">Ultralytics YOLO (.pt)</option>
+                <option value="opencv">OpenCV · HSV + QCVN</option>
               </select>
             </div>
-
-            <div class="control-group">
-              <div class="control-label-row">
-                <label for="yoloConfSlider">Ngưỡng tin cậy YOLO (conf)</label>
-                <span class="control-val" id="yoloConfVal">0.40</span>
-              </div>
-              <input type="range" id="yoloConfSlider" min="0.15" max="0.90" step="0.05" value="0.40">
-            </div>
-
-            <p class="model-status-line" id="yoloModelStatusBox">
-              Chưa có <span class="tabular">best.pt</span> trong <span class="tabular">backend/models/</span>: đang dùng OpenCV QCVN và sẵn sàng nạp tệp <span class="tabular">.pt</span> trực tiếp.
-            </p>
-
-            <div class="model-actions-row">
-              <input type="file" id="ptFileInput" class="sr-only" accept=".pt">
-              <button type="button" class="btn btn-sm" id="uploadPtBtn">
-                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                  <polyline points="14 2 14 8 20 8"/>
-                </svg>
-                Nạp tệp .pt
-              </button>
-              <button type="button" class="btn btn-sm" id="loadBaseYoloBtn" title="Tải nhanh yolov8n.pt của Ultralytics để kiểm thử luồng YOLO">
-                Thử yolov8n.pt
-              </button>
-            </div>
           </div>
 
-          <div class="panel-section">
-            <h3 class="section-heading">Tinh chỉnh tham số thời gian thực</h3>
-            <div class="param-mode-bar" role="tablist" aria-label="Nhóm tham số">
-              <button type="button" class="param-tab" role="tab" aria-selected="true" data-param-group="preprocess">
-                Tiền xử lý (1.2)
-              </button>
-              <button type="button" class="param-tab" role="tab" aria-selected="false" data-param-group="robustness">
-                Độ bền vững (2.5)
-              </button>
-            </div>
-
-            <div id="paramGroupPreprocess">
-              <div class="toggle-row">
-                <label for="enableBilateralChk">Bật lọc Bilateral (bảo toàn biên)</label>
-                <input type="checkbox" id="enableBilateralChk" checked>
-              </div>
+          <details class="panel-disclosure">
+            <summary>Trọng số &amp; ngưỡng YOLO</summary>
+            <div class="disclosure-content">
               <div class="control-group">
                 <div class="control-label-row">
-                  <label for="bilateralDSlider">Bán kính lân cận (d)</label>
-                  <span class="control-val" id="bilateralDVal">5</span>
+                  <label for="yoloConfSlider">Ngưỡng tin cậy YOLO (conf)</label>
+                  <span class="control-val" id="yoloConfVal">0.40</span>
                 </div>
-                <input type="range" id="bilateralDSlider" min="3" max="13" step="2" value="5">
-              </div>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="sigmaColorSlider">Sigma màu (σColor)</label>
-                  <span class="control-val" id="sigmaColorVal">40</span>
-                </div>
-                <input type="range" id="sigmaColorSlider" min="10" max="120" step="5" value="40">
-              </div>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="sigmaSpaceSlider">Sigma không gian (σSpace)</label>
-                  <span class="control-val" id="sigmaSpaceVal">40</span>
-                </div>
-                <input type="range" id="sigmaSpaceSlider" min="10" max="120" step="5" value="40">
+                <input type="range" id="yoloConfSlider" min="0.15" max="0.90" step="0.05" value="0.40">
               </div>
 
-              <div class="toggle-row">
-                <label for="enableClaheChk">Bật cân bằng LAB-CLAHE</label>
-                <input type="checkbox" id="enableClaheChk" checked>
-              </div>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="claheClipSlider">Giới hạn khuếch đại (clipLimit)</label>
-                  <span class="control-val" id="claheClipVal">2.0</span>
-                </div>
-                <input type="range" id="claheClipSlider" min="0.5" max="6.0" step="0.5" value="2.0">
-              </div>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="claheGridSlider">Kích thước lưới ô (tileGridSize)</label>
-                  <span class="control-val" id="claheGridVal">8×8</span>
-                </div>
-                <input type="range" id="claheGridSlider" min="2" max="16" step="2" value="8">
-              </div>
-            </div>
+              <p class="model-status-line" id="yoloModelStatusBox">
+                Chưa có <span class="tabular">best.pt</span> trong <span class="tabular">backend/models/</span>: đang dùng OpenCV QCVN và sẵn sàng nạp tệp <span class="tabular">.pt</span> trực tiếp.
+              </p>
 
-            <div id="paramGroupRobustness" hidden>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="noiseSlider">Nhiễu cảm biến Gaussian (σ)</label>
-                  <span class="control-val" id="noiseVal">0.0</span>
-                </div>
-                <input type="range" id="noiseSlider" min="0" max="35" step="2.5" value="0">
-              </div>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="blurSlider">Làm mờ mất nét Gaussian (k)</label>
-                  <span class="control-val" id="blurVal">1×1</span>
-                </div>
-                <input type="range" id="blurSlider" min="1" max="9" step="2" value="1">
-              </div>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="brightnessSlider">Độ lệch phơi sáng (ΔB)</label>
-                  <span class="control-val" id="brightnessVal">0</span>
-                </div>
-                <input type="range" id="brightnessSlider" min="-60" max="60" step="5" value="0">
-              </div>
-              <div class="control-group">
-                <div class="control-label-row">
-                  <label for="rotateSlider">Góc nghiêng camera (θ)</label>
-                  <span class="control-val" id="rotateVal">0°</span>
-                </div>
-                <input type="range" id="rotateSlider" min="-15" max="15" step="1" value="0">
+              <div class="model-actions-row">
+                <input type="file" id="ptFileInput" class="sr-only" accept=".pt">
+                <button type="button" class="btn btn-sm" id="uploadPtBtn">
+                  <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                  </svg>
+                  Nạp tệp .pt
+                </button>
+                <button type="button" class="btn btn-sm" id="loadBaseYoloBtn" title="Tải nhanh yolov8n.pt của Ultralytics để kiểm thử luồng YOLO">
+                  Thử yolov8n.pt
+                </button>
               </div>
             </div>
-          </div>
+          </details>
+
+          <details class="panel-disclosure">
+            <summary>Tinh chỉnh tham số ảnh</summary>
+            <div class="disclosure-content">
+              <div class="param-mode-bar" role="tablist" aria-label="Nhóm tham số">
+                <button type="button" class="param-tab" role="tab" aria-selected="true" data-param-group="preprocess">
+                  Tiền xử lý (1.2)
+                </button>
+                <button type="button" class="param-tab" role="tab" aria-selected="false" data-param-group="robustness">
+                  Độ bền vững (2.5)
+                </button>
+              </div>
+
+              <div id="paramGroupPreprocess">
+                <div class="toggle-row">
+                  <label for="enableBilateralChk">Bật lọc Bilateral (bảo toàn biên)</label>
+                  <input type="checkbox" id="enableBilateralChk" checked>
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="bilateralDSlider">Bán kính lân cận (d)</label>
+                    <span class="control-val" id="bilateralDVal">5</span>
+                  </div>
+                  <input type="range" id="bilateralDSlider" min="3" max="13" step="2" value="5">
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="sigmaColorSlider">Sigma màu (σColor)</label>
+                    <span class="control-val" id="sigmaColorVal">40</span>
+                  </div>
+                  <input type="range" id="sigmaColorSlider" min="10" max="120" step="5" value="40">
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="sigmaSpaceSlider">Sigma không gian (σSpace)</label>
+                    <span class="control-val" id="sigmaSpaceVal">40</span>
+                  </div>
+                  <input type="range" id="sigmaSpaceSlider" min="10" max="120" step="5" value="40">
+                </div>
+
+                <div class="toggle-row">
+                  <label for="enableClaheChk">Bật cân bằng LAB-CLAHE</label>
+                  <input type="checkbox" id="enableClaheChk" checked>
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="claheClipSlider">Giới hạn khuếch đại (clipLimit)</label>
+                    <span class="control-val" id="claheClipVal">2.0</span>
+                  </div>
+                  <input type="range" id="claheClipSlider" min="0.5" max="6.0" step="0.5" value="2.0">
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="claheGridSlider">Kích thước lưới ô (tileGridSize)</label>
+                    <span class="control-val" id="claheGridVal">8×8</span>
+                  </div>
+                  <input type="range" id="claheGridSlider" min="2" max="16" step="2" value="8">
+                </div>
+              </div>
+
+              <div id="paramGroupRobustness" hidden>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="noiseSlider">Nhiễu cảm biến Gaussian (σ)</label>
+                    <span class="control-val" id="noiseVal">0.0</span>
+                  </div>
+                  <input type="range" id="noiseSlider" min="0" max="35" step="2.5" value="0">
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="blurSlider">Làm mờ mất nét Gaussian (k)</label>
+                    <span class="control-val" id="blurVal">1×1</span>
+                  </div>
+                  <input type="range" id="blurSlider" min="1" max="9" step="2" value="1">
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="brightnessSlider">Độ lệch phơi sáng (ΔB)</label>
+                    <span class="control-val" id="brightnessVal">0</span>
+                  </div>
+                  <input type="range" id="brightnessSlider" min="-60" max="60" step="5" value="0">
+                </div>
+                <div class="control-group">
+                  <div class="control-label-row">
+                    <label for="rotateSlider">Góc nghiêng camera (θ)</label>
+                    <span class="control-val" id="rotateVal">0°</span>
+                  </div>
+                  <input type="range" id="rotateSlider" min="-15" max="15" step="1" value="0">
+                </div>
+              </div>
+            </div>
+          </details>
         </aside>
 
         <!-- Center Optical Proofing Bench -->
-        <section class="ruled-panel" aria-label="Bàn soi so sánh các bước xử lý ảnh">
+        <section class="ruled-panel" aria-labelledby="benchHeading">
           <div class="panel-header viewer-toolbar">
-            <h2 id="activeStageHeading">Bàn soi: S0 gốc và S4 kết quả</h2>
+            <div class="bench-title">
+              <h2 id="benchHeading">Bàn soi quang học</h2>
+              <p>So sánh ảnh gốc với bước đang chọn.</p>
+            </div>
             <div class="segmented-group" role="group" aria-label="Kiểu hiển thị bàn soi">
               <button type="button" class="seg-btn" id="modeCurtainBtn" aria-pressed="true">Kéo rèm</button>
               <button type="button" class="seg-btn" id="modeSideBtn" aria-pressed="false">Song song</button>
@@ -291,15 +354,15 @@
           <div class="optical-well">
             <div class="loading-scrim" id="opticalLoading" hidden>Đang thực thi pipeline xử lý ảnh...</div>
 
-            <div class="plate-caption-row">
-              <span id="curtainLeftBadge">Trái: S0 · Ảnh đầu vào</span>
-              <span id="curtainRightBadge">Phải: S4 · Khoanh vùng &amp; Phân loại</span>
+            <div class="plate-caption-row bench-caption">
+              <span>S0 · Ảnh đầu vào</span>
+              <span id="curtainRightBadge">S4 · Khoanh vùng &amp; Phân loại</span>
             </div>
 
             <div class="curtain-stage" id="curtainStage">
-              <img id="curtainAfterImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Ảnh bước đang chọn">
+              <img id="curtainAfterImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Ảnh bước đang chọn" draggable="false">
               <div class="curtain-before-wrap" id="curtainBeforeWrap">
-                <img id="curtainBeforeImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Ảnh đầu vào S0">
+                <img id="curtainBeforeImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Ảnh đầu vào S0" draggable="false">
               </div>
               <div class="curtain-divider" id="curtainDivider" role="slider" tabindex="0" aria-label="Thanh kéo rèm so sánh ảnh trước và sau" aria-valuemin="5" aria-valuemax="95" aria-valuenow="50">
                 <span class="curtain-handle" aria-hidden="true">
@@ -319,33 +382,36 @@
                 <img id="sideAfterImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Ảnh bước đang chọn bên phải">
               </div>
             </div>
+          </div>
 
-            <div class="filmstrip-row" id="filmstripRow" aria-label="Dải 5 ảnh trung gian của pipeline">
+          <section class="filmstrip-section" aria-labelledby="filmstripHeading">
+            <h3 class="section-heading" id="filmstripHeading">Các bước xử lý ảnh</h3>
+            <div class="filmstrip-row" id="filmstripRow">
               <button type="button" class="film-frame" data-stage-index="0" aria-pressed="false">
                 <img id="filmImg0" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Bước S0 Ảnh đầu vào">
-                <span class="film-meta"><span>S0 Gốc</span><span id="filmTime0">0ms</span></span>
+                <span class="film-meta"><span>S0</span><span id="filmTime0">…</span></span>
               </button>
               <button type="button" class="film-frame" data-stage-index="1" aria-pressed="false">
                 <img id="filmImg1" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Bước S1 Khử nhiễu Bilateral">
-                <span class="film-meta"><span>S1 Lọc</span><span id="filmTime1">0ms</span></span>
+                <span class="film-meta"><span>S1</span><span id="filmTime1">…</span></span>
               </button>
               <button type="button" class="film-frame" data-stage-index="2" aria-pressed="false">
                 <img id="filmImg2" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Bước S2 Cân bằng LAB-CLAHE">
-                <span class="film-meta"><span>S2 CLAHE</span><span id="filmTime2">0ms</span></span>
+                <span class="film-meta"><span>S2</span><span id="filmTime2">…</span></span>
               </button>
               <button type="button" class="film-frame" data-stage-index="3" aria-pressed="false">
                 <img id="filmImg3" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Bước S3 Phân đoạn HSV và biên">
-                <span class="film-meta"><span>S3 HSV</span><span id="filmTime3">0ms</span></span>
+                <span class="film-meta"><span>S3</span><span id="filmTime3">…</span></span>
               </button>
               <button type="button" class="film-frame" data-stage-index="4" aria-pressed="true">
                 <img id="filmImg4" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Bước S4 Khoanh vùng và phân loại">
-                <span class="film-meta"><span>S4 KQ</span><span id="filmTime4">0ms</span></span>
+                <span class="film-meta"><span>S4</span><span id="filmTime4">…</span></span>
               </button>
             </div>
-          </div>
+          </section>
 
           <div class="rationale-strip">
-            <p class="rationale-text" id="stageRationaleText">
+            <p class="rationale-text" id="stageRationaleText" role="status" aria-live="polite">
               Chọn một bước trên thanh lộ trình hoặc dải phim để đối chiếu trực tiếp biến đổi pixel và giải thích thuật toán.
             </p>
             <div class="degradation-banner" id="degradationBanner" hidden>
@@ -379,7 +445,7 @@
 
           <div class="histogram-box">
             <div class="viewer-toolbar">
-              <h3 class="section-heading">Phân bố Histogram Độ chói &amp; Kênh màu (0–255)</h3>
+              <h3 class="section-heading">Histogram độ chói và màu</h3>
               <div class="histogram-legend">
                 <span class="legend-item">
                   <span class="legend-swatch" style="background: #7b8f87;"></span>Độ chói gốc (S0)
@@ -400,28 +466,19 @@
         </section>
 
         <!-- Right Detection Ledger -->
-        <aside class="ruled-panel ledger-panel" aria-label="Kết quả nhận dạng biển báo">
+        <aside class="ruled-panel result-ledger" aria-labelledby="detectedHeading">
           <div class="panel-header">
-            <h2>Kết quả Nhận dạng</h2>
-            <span class="neutral-count-badge tabular" id="detectedCountBadge">0 biển báo</span>
+            <h2 id="detectedHeading">Kết quả nhận dạng</h2>
+            <span class="neutral-count-badge tabular" id="detectedCountBadge" role="status">…</span>
           </div>
-          <div class="detection-list" id="detectionList" aria-live="polite">
+          <div class="detection-list" id="detectionList">
             <div class="empty-ledger">
-              <p>Đang khởi tạo kết quả phân tích...</p>
+              <p>Đang nạp kết quả nhận dạng…</p>
             </div>
           </div>
         </aside>
       </div>
 
-      <section class="ruled-panel specimen-shelf" aria-label="Bộ cảnh mẫu thử nghiệm nhanh">
-        <div class="panel-header">
-          <h2>Bộ cảnh mẫu thử nghiệm nhanh (Cảnh giả lập OpenCV 960×540)</h2>
-          <span style="font-size: var(--text-xs); color: var(--ink-secondary);">Nhấp chọn 1 cảnh bất kỳ để chạy toàn bộ 5 bước xử lý ảnh tức thì</span>
-        </div>
-        <div class="panel-section">
-          <div class="specimen-grid" id="specimenGrid"></div>
-        </div>
-      </section>
     </section>
 
     <!-- VIEW 2: VIDEO FILE, LIVE WEBCAM & SIMULATED DASHCAM -->
@@ -429,17 +486,17 @@
       <div class="camera-layout">
         <div class="ruled-panel">
           <div class="panel-header viewer-toolbar">
-            <h2>Luồng Video thực tế, Webcam &amp; Camera hành trình</h2>
-            <div class="upload-actions">
+            <h2>Camera và video</h2>
+            <div class="stream-actions">
               <input type="file" id="videoFileInput" class="sr-only" accept="video/mp4,video/webm,video/ogg,video/x-msvideo">
               <button type="button" class="btn btn-primary" id="chooseVideoBtn">
                 <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
                   <rect x="2" y="4" width="20" height="16" rx="2"/>
                   <polygon points="10 9 15 12 10 15 10 9"/>
                 </svg>
-                Tải Video (.mp4)
+                Tải video
               </button>
-              <button type="button" class="btn" id="startDashcamBtn">Mô phỏng Hành trình Xe</button>
+              <button type="button" class="btn" id="startDashcamBtn">Mô phỏng hành trình</button>
               <button type="button" class="btn" id="startWebcamBtn">Mở Webcam</button>
               <button type="button" class="btn" id="stopStreamBtn" disabled>Dừng luồng</button>
             </div>
@@ -463,12 +520,12 @@
 
         <aside class="ruled-panel">
           <div class="panel-header">
-            <h2>Nhật ký Biển báo Phát hiện trong Luồng</h2>
+            <h2>Nhật ký nhận dạng</h2>
             <button type="button" class="btn btn-sm" id="clearStreamLogBtn">Xóa nhật ký</button>
           </div>
           <div class="detection-list log-stream" id="streamLogList">
             <div class="empty-ledger">
-              <p>Bấm <strong>Tải Video (.mp4)</strong>, <strong>Mô phỏng Hành trình Xe</strong> hoặc <strong>Mở Webcam</strong> để bắt đầu quét biển báo theo thời gian thực.</p>
+              <p>Chọn video, mô phỏng hành trình hoặc mở webcam để bắt đầu nhận dạng.</p>
             </div>
           </div>
         </aside>

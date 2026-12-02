@@ -10,24 +10,26 @@ export function escapeHtml(str) {
 
 export function renderDetections(detections, container, clearFirst = true) {
   if (!container) return;
-  if (clearFirst) container.innerHTML = "";
 
-  if (!detections || detections.length === 0) {
+  if (!detections?.length) {
     if (clearFirst) {
       container.innerHTML = `
         <div class="empty-ledger">
-          <p>Không phát hiện biển báo vượt ngưỡng tin cậy trong khung hình này.</p>
-          <span style="font-size: 0.75rem;">Hãy thử giảm ngưỡng tin cậy YOLO hoặc kiểm tra lại thanh trượt nhiễu/mờ.</span>
+          <p><strong>Chưa phát hiện biển báo</strong></p>
+          <span class="empty-ledger-hint">Thử ảnh rõ hơn hoặc kiểm tra ngưỡng tin cậy nếu đang dùng YOLO.</span>
         </div>
       `;
     }
     return;
   }
 
-  const ordered = clearFirst ? [...detections].reverse() : detections;
-  ordered.forEach((det) => {
+  const openResultKey = clearFirst ? container.querySelector(".detection-row[open]")?.dataset.resultKey : undefined;
+  const rows = detections.map((det, index) => {
     const pct = Math.round(det.confidence * 100);
     const yoloCoords = det.bbox_yolo.map((v) => v.toFixed(3)).join(" ");
+    const isModelClass = det.code.startsWith("CLS-");
+    const referenceUrl = isModelClass ? "" : det.template_data_url;
+    const categoryLabel = det.category === "warning" ? "Biển cảnh báo" : det.category_vi;
     const top3Html = (det.top3 || [])
       .map((cand) => {
         const cp = Math.round(cand.score * 100);
@@ -41,34 +43,69 @@ export function renderDetections(detections, container, clearFirst = true) {
       })
       .join("");
 
-    const row = document.createElement("div");
+    const row = document.createElement("details");
     row.className = "detection-row";
+    if (container.id) row.setAttribute("name", `${container.id}-selection`);
+    row.dataset.resultKey = `${det.code}:${index}`;
+    row.open = row.dataset.resultKey === openResultKey;
     row.innerHTML = `
-      <div class="det-top">
-        <div class="det-title-group">
-          <h3>${escapeHtml(det.name_vi)}</h3>
-          <span class="signal-tag ${escapeHtml(det.category)}">${escapeHtml(det.code)} · ${escapeHtml(det.category_vi)}</span>
-        </div>
-        <span class="conf-pill">${pct}%</span>
-      </div>
+      <summary class="det-summary">
+        <img class="det-thumbnail" width="38" height="38" alt="">
+        <span class="det-identity">
+          <span class="det-name">${escapeHtml(det.name_vi)}</span>
+          <span class="det-meta">
+            <span class="signal-tag">${escapeHtml(det.code)}</span>
+            <span>${escapeHtml(categoryLabel)}</span>
+          </span>
+        </span>
+        <span class="det-confidence"><span class="sr-only">Độ tin cậy: </span>${pct}%</span>
+        <svg class="det-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="m9 6 6 6-6 6"/>
+        </svg>
+      </summary>
 
-      <div class="roi-comparison-plate">
-        <div class="roi-box">
-          <img src="${det.roi_data_url}" alt="Vùng ROI cắt từ ảnh">
-          <span>Vùng ROI thực tế</span>
+      <div class="det-content">
+        <div class="roi-comparison-plate">
+          <figure class="roi-box">
+            <img class="det-crop" width="84" height="84" alt="Vùng phát hiện cắt từ ảnh">
+            <figcaption>Ảnh cắt</figcaption>
+          </figure>
+          <figure class="roi-box">
+            ${referenceUrl
+              ? '<img class="det-reference" width="84" height="84" alt="">'
+              : '<span class="roi-missing">Chưa có mẫu</span>'}
+            <figcaption>Mẫu QCVN</figcaption>
+          </figure>
         </div>
-        <div class="roi-box">
-          <img src="${det.template_data_url}" alt="Mẫu chuẩn QCVN ${escapeHtml(det.code)}">
-          <span>Đối chiếu chuẩn</span>
-        </div>
-      </div>
 
-      <p class="det-meaning">${escapeHtml(det.action_vi)}</p>
-      <div class="det-specs">
-        YOLO [${det.class_id} ${yoloCoords}] · Nguồn: ${escapeHtml(det.source_engine || "Pipeline")} · Hình học: ${escapeHtml(det.detected_geometry)}
+        <p class="det-meaning">${escapeHtml(det.action_vi)}</p>
+        <details class="det-details">
+          <summary>Thông số nhận dạng</summary>
+          <dl class="det-specs">
+            <dt>Nguồn</dt><dd>${escapeHtml(det.source_engine || "Pipeline")}</dd>
+            <dt>Hình học</dt><dd>${escapeHtml(det.detected_geometry)}</dd>
+            <dt>Nhãn YOLO</dt><dd class="tabular">[${escapeHtml(det.class_id)} ${yoloCoords}]</dd>
+          </dl>
+          ${top3Html ? `<div class="top3-bars">${top3Html}</div>` : ""}
+        </details>
       </div>
-      <div class="top3-bars">${top3Html}</div>
     `;
-    container.prepend(row);
+    const codeTag = row.querySelector(".signal-tag");
+    if (!isModelClass && det.category) codeTag.classList.add(det.category);
+    row.querySelector(".det-thumbnail").src = referenceUrl || det.roi_data_url;
+    row.querySelector(".det-crop").src = det.roi_data_url;
+    if (referenceUrl) {
+      const referenceImage = row.querySelector(".det-reference");
+      referenceImage.src = referenceUrl;
+      referenceImage.alt = `Mẫu đối chiếu ${det.code}`;
+    }
+    return row;
   });
+
+  if (clearFirst) {
+    container.replaceChildren(...rows);
+  } else {
+    container.querySelector(".empty-ledger")?.remove();
+    container.prepend(...rows.reverse());
+  }
 }

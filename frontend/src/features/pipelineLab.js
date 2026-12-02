@@ -15,18 +15,27 @@ export function initPipelineLab() {
     lastResult: null,
     debounceTimer: null,
     runCounter: 0,
+    latestRequest: 0,
   };
 
   const engineStatusText = document.getElementById("engineStatusText");
+  const engineStatusPill = document.getElementById("engineStatusPill");
   const latencyPill = document.getElementById("latencyPill");
   const stageNodes = document.querySelectorAll(".stage-node");
   const filmFrames = document.querySelectorAll(".film-frame");
 
   const uploadDropZone = document.getElementById("uploadDropZone");
+  const labPanel = document.getElementById("view-lab");
   const runPipelineBtn = document.getElementById("runPipelineBtn");
+  const runPipelineLabel = document.getElementById("runPipelineLabel");
   const chooseImageBtn = document.getElementById("chooseImageBtn");
   const imageFileInput = document.getElementById("imageFileInput");
   const currentSourceLabel = document.getElementById("currentSourceLabel");
+  const sourcePreview = document.getElementById("sourcePreview");
+  const sourcePreviewImg = new Image(64, 44);
+  sourcePreviewImg.id = "sourcePreviewImg";
+  sourcePreviewImg.alt = "";
+  const sourceResolution = document.getElementById("sourceResolution");
   const resetParamsBtn = document.getElementById("resetParamsBtn");
   const specimenGrid = document.getElementById("specimenGrid");
 
@@ -46,7 +55,6 @@ export function initPipelineLab() {
   const rotateSlider = document.getElementById("rotateSlider");
 
   const opticalLoading = document.getElementById("opticalLoading");
-  const activeStageHeading = document.getElementById("activeStageHeading");
   const curtainBeforeImg = document.getElementById("curtainBeforeImg");
   const curtainAfterImg = document.getElementById("curtainAfterImg");
   const curtainRightBadge = document.getElementById("curtainRightBadge");
@@ -155,6 +163,19 @@ export function initPipelineLab() {
     runPipeline();
   });
 
+  if (navigator.platform.startsWith("Mac")) {
+    document.getElementById("runShortcutHint").textContent = "⌘+Enter";
+  }
+
+  document.addEventListener("keydown", (event) => {
+    const focusedTag = document.activeElement?.tagName;
+    const isEditing = focusedTag === "INPUT" || focusedTag === "SELECT" || focusedTag === "TEXTAREA";
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !isEditing && !labPanel.hidden && !runPipelineBtn.disabled) {
+      event.preventDefault();
+      runPipelineBtn.click();
+    }
+  });
+
   chooseImageBtn.addEventListener("click", () => imageFileInput.click());
 
   imageFileInput.addEventListener("change", () => {
@@ -179,7 +200,9 @@ export function initPipelineLab() {
   function handleUploadedFile(file) {
     state.sourceMode = "upload";
     state.uploadedFile = file;
-    currentSourceLabel.textContent = `Đang phân tích tệp: ${file.name}`;
+    currentSourceLabel.textContent = file.name;
+    sourcePreviewImg.hidden = true;
+    sourceResolution.textContent = "";
     specimenGrid.querySelectorAll(".specimen-cell").forEach((c) => c.setAttribute("aria-pressed", "false"));
     runPipeline();
   }
@@ -196,6 +219,10 @@ export function initPipelineLab() {
       )
       .join("");
 
+    if (sampleCards.length > 0 && state.sourceMode === "scene") {
+      currentSourceLabel.textContent = sampleCards[0].title;
+    }
+
     specimenGrid.querySelectorAll(".specimen-cell").forEach((cell) => {
       cell.addEventListener("click", () => {
         state.sourceMode = "scene";
@@ -204,7 +231,9 @@ export function initPipelineLab() {
         specimenGrid.querySelectorAll(".specimen-cell").forEach((c) =>
           c.setAttribute("aria-pressed", String(c === cell))
         );
-        currentSourceLabel.textContent = `Mẫu đang chọn: ${cell.querySelector(".specimen-caption").textContent}`;
+        currentSourceLabel.textContent = cell.querySelector(".specimen-caption").textContent;
+        sourcePreviewImg.hidden = true;
+        sourceResolution.textContent = "";
         runPipeline();
       });
     });
@@ -234,15 +263,19 @@ export function initPipelineLab() {
     sideBeforeImg.src = s0.image_url;
     sideAfterImg.src = active.image_url;
 
-    curtainRightBadge.textContent = `Phải: ${active.step_code} · ${active.name}`;
-    activeStageHeading.textContent = `Bàn soi: S0 gốc và ${active.name} (${active.step_code})`;
+    curtainRightBadge.textContent = `${active.step_code} · ${active.name}`;
     stageRationaleText.textContent = `${active.step_code} (${active.name}): ${active.rationale}`;
   }
 
   function applyPipelineResult(data) {
     state.lastResult = data;
-    engineStatusText.textContent = data.engine_mode;
+    engineStatusText.textContent = data.engine_mode.replace(/\s*\([^)]*\)/g, "");
+    engineStatusPill.title = data.engine_mode;
     latencyPill.textContent = `${data.timing.total_ms.toFixed(1)} ms · ${data.timing.fps.toFixed(1)} FPS`;
+    sourcePreviewImg.src = data.stages[0].image_url;
+    if (!sourcePreviewImg.isConnected) sourcePreview.prepend(sourcePreviewImg);
+    sourcePreviewImg.hidden = false;
+    sourceResolution.textContent = `${data.resolution.width} × ${data.resolution.height}`;
 
     data.stages.forEach((st, idx) => {
       const chip = document.getElementById(`stageChip${idx}`);
@@ -275,6 +308,11 @@ export function initPipelineLab() {
   }
 
   async function runPipeline() {
+    const request = ++state.latestRequest;
+    runPipelineBtn.disabled = true;
+    runPipelineBtn.classList.add("is-loading");
+    runPipelineBtn.setAttribute("aria-busy", "true");
+    runPipelineLabel.textContent = "Đang xử lý...";
     opticalLoading.hidden = false;
     try {
       const params = readParams();
@@ -282,11 +320,17 @@ export function initPipelineLab() {
         state.sourceMode === "upload" && state.uploadedFile
           ? await postProcessFile(state.uploadedFile, params)
           : await postProcessPayload({ scene_id: state.activeSceneId, params });
-      applyPipelineResult(data);
+      if (request === state.latestRequest) applyPipelineResult(data);
     } catch (err) {
-      stageRationaleText.textContent = `Lỗi xử lý ảnh: ${err.message}`;
+      if (request === state.latestRequest) stageRationaleText.textContent = `Lỗi xử lý ảnh: ${err.message}`;
     } finally {
-      opticalLoading.hidden = true;
+      if (request === state.latestRequest) {
+        runPipelineBtn.disabled = false;
+        runPipelineBtn.classList.remove("is-loading");
+        runPipelineBtn.removeAttribute("aria-busy");
+        runPipelineLabel.textContent = "Thực thi Pipeline";
+        opticalLoading.hidden = true;
+      }
     }
   }
 
