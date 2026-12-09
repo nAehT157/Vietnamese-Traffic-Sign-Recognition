@@ -22,7 +22,7 @@ export function initModelManager({ onModelUpdated }) {
       yoloModelStatusBox.textContent = data.message || "Đã nạp trọng số.";
       if (data.ok) {
         detectorModeSelect.value = "yolo";
-        onModelUpdated();
+        onModelUpdated(true);
       }
     } catch (err) {
       yoloModelStatusBox.textContent = `Lỗi kết nối khi nạp mô hình: ${err.message}`;
@@ -31,24 +31,26 @@ export function initModelManager({ onModelUpdated }) {
 
   loadBaseYoloBtn.addEventListener("click", async () => {
     loadBaseYoloBtn.disabled = true;
-    yoloModelStatusBox.textContent = "Đang tải và khởi tạo mô hình yolov8n.pt từ Ultralytics...";
+    yoloModelStatusBox.textContent = "Đang nạp lại trọng số best.pt...";
     try {
-      const data = await loadNamedYoloModel("yolov8n.pt");
-      yoloModelStatusBox.textContent = data.message || "Đã nạp yolov8n.pt.";
+      const data = await loadNamedYoloModel("best.pt");
+      yoloModelStatusBox.textContent = data.message || "Đã nạp best.pt.";
       if (data.ok) {
-        onModelUpdated();
+        detectorModeSelect.value = "yolo";
+        onModelUpdated(true);
       }
     } catch (err) {
-      yoloModelStatusBox.textContent = `Không tải được yolov8n.pt: ${err.message}`;
+      yoloModelStatusBox.textContent = `Không nạp được best.pt: ${err.message}`;
     } finally {
       loadBaseYoloBtn.disabled = false;
     }
   });
 
   return {
-    syncInitialStatus(yoloLoaded, yoloPath) {
+    syncInitialStatus(yoloLoaded, yoloPath, numClasses) {
       if (yoloLoaded && yoloPath) {
-        yoloModelStatusBox.textContent = `Đã nạp trọng số YOLO: ${yoloPath}`;
+        const clsSuffix = numClasses ? ` (${numClasses} lớp QCVN)` : "";
+        yoloModelStatusBox.textContent = `Đã nạp trọng số YOLO: ${yoloPath}${clsSuffix}`;
       }
     },
   };

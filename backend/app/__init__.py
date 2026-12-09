@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from flask import Flask, Response, send_from_directory
+from flask import Flask, Response, jsonify, send_from_directory
 
 from app.api.v1_routes import api_v1, build_bootstrap_payload
 from app.core.config import CORS_ORIGINS, FRONTEND_DIR, MAX_UPLOAD_MB, MODELS_DIR, PROJECT_ROOT
@@ -32,8 +32,10 @@ def create_app() -> Flask:
         inject = f"<script>window.__VN_TSR_BOOTSTRAP__ = {payload_json};</script>\n</head>"
         return Response(html.replace("</head>", inject, 1), mimetype="text/html; charset=utf-8")
 
-    @app.route("/<path:asset_path>")
+    @app.route("/<path:asset_path>", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     def serve_frontend_assets(asset_path: str):
+        if asset_path.startswith("api/"):
+            return jsonify({"error": "API endpoint not found"}), 404
         return send_from_directory(str(FRONTEND_DIR), asset_path)
 
     return app

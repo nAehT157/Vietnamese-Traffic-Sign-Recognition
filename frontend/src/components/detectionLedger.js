@@ -1,5 +1,5 @@
 /**
- * Recognized Vietnamese Traffic Signs Ledger Component.
+ * Recognized Vietnamese Traffic Signs Ledger Component (Static Image Results).
  */
 
 export function escapeHtml(str) {
@@ -8,27 +8,24 @@ export function escapeHtml(str) {
   return div.innerHTML;
 }
 
-export function renderDetections(detections, container, clearFirst = true) {
+export function renderDetections(detections, container) {
   if (!container) return;
 
   if (!detections?.length) {
-    if (clearFirst) {
-      container.innerHTML = `
-        <div class="empty-ledger">
-          <p><strong>Chưa phát hiện biển báo</strong></p>
-          <span class="empty-ledger-hint">Thử ảnh rõ hơn hoặc kiểm tra ngưỡng tin cậy nếu đang dùng YOLO.</span>
-        </div>
-      `;
-    }
+    container.innerHTML = `
+      <div class="empty-ledger">
+        <p><strong>Chưa phát hiện biển báo</strong></p>
+        <span class="empty-ledger-hint">Thử hạ nhẹ ngưỡng tin cậy YOLO, tăng kích thước suy luận (800/960px) hoặc chuyển sang chế độ phù hợp với loại ảnh.</span>
+      </div>
+    `;
     return;
   }
 
-  const openResultKey = clearFirst ? container.querySelector(".detection-row[open]")?.dataset.resultKey : undefined;
+  const openResultKey = container.querySelector(".detection-row[open]")?.dataset.resultKey;
   const rows = detections.map((det, index) => {
     const pct = Math.round(det.confidence * 100);
     const yoloCoords = det.bbox_yolo.map((v) => v.toFixed(3)).join(" ");
-    const isModelClass = det.code.startsWith("CLS-");
-    const referenceUrl = isModelClass ? "" : det.template_data_url;
+    const referenceUrl = det.template_data_url || "";
     const categoryLabel = det.category === "warning" ? "Biển cảnh báo" : det.category_vi;
     const top3Html = (det.top3 || [])
       .map((cand) => {
@@ -47,7 +44,7 @@ export function renderDetections(detections, container, clearFirst = true) {
     row.className = "detection-row";
     if (container.id) row.setAttribute("name", `${container.id}-selection`);
     row.dataset.resultKey = `${det.code}:${index}`;
-    row.open = row.dataset.resultKey === openResultKey;
+    row.open = row.dataset.resultKey === openResultKey || index === 0;
     row.innerHTML = `
       <summary class="det-summary">
         <img class="det-thumbnail" width="38" height="38" alt="">
@@ -68,13 +65,13 @@ export function renderDetections(detections, container, clearFirst = true) {
         <div class="roi-comparison-plate">
           <figure class="roi-box">
             <img class="det-crop" width="84" height="84" alt="Vùng phát hiện cắt từ ảnh">
-            <figcaption>Ảnh cắt</figcaption>
+            <figcaption>Ảnh cắt (ROI)</figcaption>
           </figure>
           <figure class="roi-box">
             ${referenceUrl
               ? '<img class="det-reference" width="84" height="84" alt="">'
-              : '<span class="roi-missing">Chưa có mẫu</span>'}
-            <figcaption>Mẫu QCVN</figcaption>
+              : '<span class="roi-missing">Nhãn QCVN 52 lớp</span>'}
+            <figcaption>Mẫu đối chiếu</figcaption>
           </figure>
         </div>
 
@@ -84,14 +81,14 @@ export function renderDetections(detections, container, clearFirst = true) {
           <dl class="det-specs">
             <dt>Nguồn</dt><dd>${escapeHtml(det.source_engine || "Pipeline")}</dd>
             <dt>Hình học</dt><dd>${escapeHtml(det.detected_geometry)}</dd>
-            <dt>Nhãn YOLO</dt><dd class="tabular">[${escapeHtml(det.class_id)} ${yoloCoords}]</dd>
+            <dt>Tọa độ YOLO</dt><dd class="tabular">[${escapeHtml(det.class_id)} ${yoloCoords}]</dd>
           </dl>
           ${top3Html ? `<div class="top3-bars">${top3Html}</div>` : ""}
         </details>
       </div>
     `;
     const codeTag = row.querySelector(".signal-tag");
-    if (!isModelClass && det.category) codeTag.classList.add(det.category);
+    if (det.category) codeTag.classList.add(det.category);
     row.querySelector(".det-thumbnail").src = referenceUrl || det.roi_data_url;
     row.querySelector(".det-crop").src = det.roi_data_url;
     if (referenceUrl) {
@@ -102,10 +99,5 @@ export function renderDetections(detections, container, clearFirst = true) {
     return row;
   });
 
-  if (clearFirst) {
-    container.replaceChildren(...rows);
-  } else {
-    container.querySelector(".empty-ledger")?.remove();
-    container.prepend(...rows.reverse());
-  }
+  container.replaceChildren(...rows);
 }

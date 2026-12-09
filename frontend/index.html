@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Nhận dạng Biển báo Giao thông Việt Nam: Xử lý ảnh số &amp; YOLO</title>
+  <title>VN-TSR · Nhận dạng Biển báo Giao thông Việt Nam trên Ảnh tĩnh</title>
   <link rel="stylesheet" href="/src/styles/fonts.css">
   <link rel="stylesheet" href="/src/styles/tokens.css">
   <link rel="stylesheet" href="/src/styles/base.css">
@@ -16,7 +16,7 @@
     <div class="gantry-inner">
       <div class="gantry-brand">
         <span class="gantry-wordmark">VN-TSR</span>
-        <h1 class="gantry-title">Nhận dạng biển báo giao thông Việt Nam</h1>
+        <h1 class="gantry-title">Nhận dạng biển báo giao thông Việt Nam (Ảnh tĩnh)</h1>
       </div>
 
       <nav class="gantry-nav" role="tablist" aria-label="Chế độ làm việc">
@@ -25,14 +25,7 @@
             <rect x="3" y="3" width="18" height="18" rx="2"/>
             <line x1="12" y1="3" x2="12" y2="21"/>
           </svg>
-          Phòng thí nghiệm
-        </button>
-        <button type="button" class="nav-tab" role="tab" id="tab-btn-camera" aria-selected="false" aria-controls="view-camera" data-view="camera" tabindex="-1">
-          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-            <polygon points="23 7 16 12 23 17 23 7"/>
-            <rect x="1" y="5" width="15" height="14" rx="2"/>
-          </svg>
-          Camera &amp; video
+          Phòng thí nghiệm ảnh
         </button>
         <button type="button" class="nav-tab" role="tab" id="tab-btn-analytics" aria-selected="false" aria-controls="view-analytics" data-view="analytics" tabindex="-1">
           <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
@@ -47,9 +40,9 @@
       <div class="gantry-telemetry" aria-live="polite">
         <span class="telemetry-pill" id="engineStatusPill">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="engineStatusText">Hybrid: OpenCV + QCVN</span>
+          <span id="engineStatusText">Sẵn sàng</span>
         </span>
-        <span class="telemetry-pill tabular" id="latencyPill">Sẵn sàng</span>
+        <span class="telemetry-pill tabular" id="latencyPill">0 ms</span>
       </div>
     </div>
   </header>
@@ -70,7 +63,7 @@
             <span class="stage-metric-chip" id="stageChip0">RGB</span>
           </span>
           <span class="stage-node-name">Ảnh đầu vào</span>
-          <span class="stage-node-sub" id="stageSub0">960×540 gốc</span>
+          <span class="stage-node-sub" id="stageSub0">Ảnh tĩnh gốc</span>
         </span>
       </button>
 
@@ -152,14 +145,14 @@
   </section>
 
   <main class="workspace-shell">
-    <!-- VIEW 1: PIPELINE WORKBENCH & OPTICAL PROOFING BENCH -->
+    <!-- VIEW 1: STATIC IMAGE PIPELINE WORKBENCH & OPTICAL PROOFING BENCH -->
     <section id="view-lab" class="view-panel" role="tabpanel" aria-labelledby="tab-btn-lab">
       <div class="workbench-grid">
         <!-- Left Rail -->
-        <aside class="ruled-panel" aria-label="Nguồn ảnh và tham số xử lý">
+        <aside class="ruled-panel" aria-label="Nguồn ảnh tĩnh và tham số xử lý">
           <div class="panel-header">
-            <h2>Nguồn ảnh</h2>
-            <button type="button" class="btn btn-sm" id="resetParamsBtn" title="Khôi phục tham số chuẩn trong preprocessing_yolo.py">
+            <h2>Nguồn ảnh tĩnh</h2>
+            <button type="button" class="btn btn-sm" id="resetParamsBtn" title="Khôi phục tham số chuẩn của pipeline">
               Đặt lại chuẩn
             </button>
           </div>
@@ -190,12 +183,12 @@
                   Chọn ảnh từ máy
                 </button>
               </div>
-              <p class="upload-hint" id="uploadHint">Hoặc kéo thả ảnh vào khu vực này.</p>
+              <p class="upload-hint" id="uploadHint">Kéo thả ảnh vào đây hoặc nhấn <strong>Ctrl+V</strong> để dán ảnh.</p>
             </div>
           </div>
 
           <details class="panel-disclosure">
-            <summary>Cảnh mẫu</summary>
+            <summary>Cảnh mẫu QCVN (đồ họa)</summary>
             <div class="disclosure-content">
               <div class="specimen-grid" id="specimenGrid"></div>
             </div>
@@ -207,26 +200,42 @@
                 <label for="detectorModeSelect">Phương pháp suy luận</label>
               </div>
               <select id="detectorModeSelect" class="select-input">
-                <option value="hybrid" selected>Hybrid · YOLO + OpenCV</option>
-                <option value="yolo">Ultralytics YOLO (.pt)</option>
-                <option value="opencv">OpenCV · HSV + QCVN</option>
+                <option value="yolo">Ultralytics YOLO (.pt) · Ảnh thực tế</option>
+                <option value="hybrid" selected>Hybrid · YOLO + OpenCV lọc chặt</option>
+                <option value="opencv">OpenCV · HSV + Mẫu QCVN (Baseline)</option>
               </select>
             </div>
           </div>
 
-          <details class="panel-disclosure">
-            <summary>Trọng số &amp; ngưỡng YOLO</summary>
+          <details class="panel-disclosure" open>
+            <summary>Trọng số &amp; cấu hình YOLO</summary>
             <div class="disclosure-content">
               <div class="control-group">
                 <div class="control-label-row">
                   <label for="yoloConfSlider">Ngưỡng tin cậy YOLO (conf)</label>
-                  <span class="control-val" id="yoloConfVal">0.40</span>
+                  <span class="control-val" id="yoloConfVal">0.45</span>
                 </div>
-                <input type="range" id="yoloConfSlider" min="0.15" max="0.90" step="0.05" value="0.40">
+                <input type="range" id="yoloConfSlider" min="0.15" max="0.90" step="0.05" value="0.45">
+              </div>
+
+              <div class="control-group">
+                <div class="control-label-row">
+                  <label for="yoloImgszSelect">Kích thước suy luận (imgsz)</label>
+                </div>
+                <select id="yoloImgszSelect" class="select-input">
+                  <option value="640" selected>640 × 640 (Chuẩn nhanh)</option>
+                  <option value="800">800 × 800 (Biển báo nhỏ)</option>
+                  <option value="960">960 × 960 (Chi tiết cao)</option>
+                </select>
+              </div>
+
+              <div class="toggle-row">
+                <label for="agnosticNmsChk">Lọc trùng đa lớp (Agnostic NMS)</label>
+                <input type="checkbox" id="agnosticNmsChk" checked>
               </div>
 
               <p class="model-status-line" id="yoloModelStatusBox">
-                Chưa có <span class="tabular">best.pt</span> trong <span class="tabular">backend/models/</span>: đang dùng OpenCV QCVN và sẵn sàng nạp tệp <span class="tabular">.pt</span> trực tiếp.
+                Chưa có <span class="tabular">best.pt</span> trong <span class="tabular">backend/models/</span>: sẵn sàng nạp tệp <span class="tabular">.pt</span> trực tiếp.
               </p>
 
               <div class="model-actions-row">
@@ -238,8 +247,8 @@
                   </svg>
                   Nạp tệp .pt
                 </button>
-                <button type="button" class="btn btn-sm" id="loadBaseYoloBtn" title="Tải nhanh yolov8n.pt của Ultralytics để kiểm thử luồng YOLO">
-                  Thử yolov8n.pt
+                <button type="button" class="btn btn-sm" id="loadBaseYoloBtn" title="Nạp lại trọng số best.pt trong backend/models/">
+                  Nạp best.pt
                 </button>
               </div>
             </div>
@@ -328,7 +337,7 @@
                 </div>
                 <div class="control-group">
                   <div class="control-label-row">
-                    <label for="rotateSlider">Góc nghiêng camera (θ)</label>
+                    <label for="rotateSlider">Góc nghiêng ảnh (θ)</label>
                     <span class="control-val" id="rotateVal">0°</span>
                   </div>
                   <input type="range" id="rotateSlider" min="-15" max="15" step="1" value="0">
@@ -343,11 +352,16 @@
           <div class="panel-header viewer-toolbar">
             <div class="bench-title">
               <h2 id="benchHeading">Bàn soi quang học</h2>
-              <p>So sánh ảnh gốc với bước đang chọn.</p>
+              <p>Đối chiếu ảnh gốc với từng bước xử lý ảnh số (S0 → S4).</p>
             </div>
-            <div class="segmented-group" role="group" aria-label="Kiểu hiển thị bàn soi">
-              <button type="button" class="seg-btn" id="modeCurtainBtn" aria-pressed="true">Kéo rèm</button>
-              <button type="button" class="seg-btn" id="modeSideBtn" aria-pressed="false">Song song</button>
+            <div class="viewer-toolbar">
+              <button type="button" class="btn btn-sm" id="downloadResultBtn" title="Tải xuống ảnh kết quả S4">
+                Tải ảnh S4
+              </button>
+              <div class="segmented-group" role="group" aria-label="Kiểu hiển thị bàn soi">
+                <button type="button" class="seg-btn" id="modeCurtainBtn" aria-pressed="true">Kéo rèm</button>
+                <button type="button" class="seg-btn" id="modeSideBtn" aria-pressed="false">Song song</button>
+              </div>
             </div>
           </div>
 
@@ -478,67 +492,15 @@
           </div>
         </aside>
       </div>
-
     </section>
 
-    <!-- VIEW 2: VIDEO FILE, LIVE WEBCAM & SIMULATED DASHCAM -->
-    <section id="view-camera" class="view-panel" role="tabpanel" aria-labelledby="tab-btn-camera" hidden>
-      <div class="camera-layout">
-        <div class="ruled-panel">
-          <div class="panel-header viewer-toolbar">
-            <h2>Camera và video</h2>
-            <div class="stream-actions">
-              <input type="file" id="videoFileInput" class="sr-only" accept="video/mp4,video/webm,video/ogg,video/x-msvideo">
-              <button type="button" class="btn btn-primary" id="chooseVideoBtn">
-                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-                  <rect x="2" y="4" width="20" height="16" rx="2"/>
-                  <polygon points="10 9 15 12 10 15 10 9"/>
-                </svg>
-                Tải video
-              </button>
-              <button type="button" class="btn" id="startDashcamBtn">Mô phỏng hành trình</button>
-              <button type="button" class="btn" id="startWebcamBtn">Mở Webcam</button>
-              <button type="button" class="btn" id="stopStreamBtn" disabled>Dừng luồng</button>
-            </div>
-          </div>
-
-          <div class="optical-well">
-            <div class="plate-caption-row">
-              <span id="streamModeBadge">Trạng thái: Đang chờ chọn nguồn Video, Webcam hoặc Hành trình giả lập</span>
-            </div>
-            <div class="camera-stage">
-              <video id="streamSourceVideo" playsinline muted hidden></video>
-              <img id="streamOutputImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Khung hình nhận diện thời gian thực">
-            </div>
-          </div>
-
-          <div class="dashcam-hud">
-            <span id="dashcamRouteNote">Sẵn sàng nhận diện liên tục theo từng khung hình (YOLO + OpenCV).</span>
-            <span class="tabular" id="dashcamTelemetry">Tốc độ quét: 0 FPS</span>
-          </div>
-        </div>
-
-        <aside class="ruled-panel">
-          <div class="panel-header">
-            <h2>Nhật ký nhận dạng</h2>
-            <button type="button" class="btn btn-sm" id="clearStreamLogBtn">Xóa nhật ký</button>
-          </div>
-          <div class="detection-list log-stream" id="streamLogList">
-            <div class="empty-ledger">
-              <p>Chọn video, mô phỏng hành trình hoặc mở webcam để bắt đầu nhận dạng.</p>
-            </div>
-          </div>
-        </aside>
-      </div>
-    </section>
-
-    <!-- VIEW 3: DATASET, YOLO WORKFLOW, EVALUATION & QCVN 41:2019 CATALOG -->
+    <!-- VIEW 2: DATASET, YOLO WORKFLOW, EVALUATION & QCVN 41:2019 CATALOG -->
     <section id="view-analytics" class="view-panel" role="tabpanel" aria-labelledby="tab-btn-analytics" hidden>
       <div class="analytics-layout">
         <div class="two-col-ruled">
           <div class="ruled-panel">
             <div class="panel-header">
-              <h2>Thông số Tập dữ liệu &amp; Tiền xử lý của Nhóm</h2>
+              <h2>Thông số Tập dữ liệu &amp; Tiền xử lý</h2>
             </div>
             <table class="data-table">
               <tbody id="datasetMetaBody"></tbody>
@@ -547,26 +509,26 @@
 
           <div class="ruled-panel">
             <div class="panel-header">
-              <h2>Quy trình Huấn luyện &amp; Tích hợp Ultralytics YOLO</h2>
+              <h2>Quy trình Huấn luyện &amp; Suy luận Ảnh tĩnh YOLO</h2>
             </div>
             <div class="panel-section">
               <p class="rationale-text">
-                Dự án tích hợp trực tiếp thư viện <strong>Ultralytics YOLO</strong> nối liền với đầu ra của <span class="tabular">scripts/preprocessing_yolo.py</span>. Sau khi sinh <span class="tabular">data.yaml</span>, chạy lệnh huấn luyện để tự động xuất <span class="tabular">backend/models/best.pt</span> và chỉ số đánh giá:
+                Quy trình chuẩn hóa tắt tuyệt đối lật ngang (<span class="tabular">fliplr=0.0</span>) và xóa ngẫu nhiên (<span class="tabular">erasing=0.0</span>) để tránh đảo nhãn trái/phải và chữ số tốc độ:
               </p>
-              <pre class="code-block"># 1. Tiền xử lý ảnh Bilateral + CLAHE &amp; xuất chuẩn YOLO 640x640
-.venv\Scripts\python.exe scripts\preprocessing_yolo.py
+              <pre class="code-block"># 1. Tiền xử lý ảnh Bilateral + LAB-CLAHE chuẩn 800x800
+.venv\Scripts\python.exe scripts\preprocessing_yolo.py --imgsz 800 --augment-copies 0
 
-# 2. Huấn luyện YOLOv8 và tự động cập nhật backend/models/best.pt + metrics.json
-.venv\Scripts\python.exe scripts\train_yolo.py --epochs 50 --imgsz 640 --batch 16
+# 2. Huấn luyện YOLOv8s (fliplr=0, erasing=0, cos_lr=True) -> xuất backend/models/best.pt
+.venv\Scripts\python.exe scripts\train_yolo.py --base-model yolov8s.pt --epochs 100 --imgsz 800
 
-# 3. Hoặc chạy nhận diện độc lập trên Ảnh / Video / Webcam
-.venv\Scripts\python.exe scripts\detect_yolo.py --model backend\models\best.pt --source video.mp4 --preprocess</pre>
+# 3. Nhận diện ảnh tĩnh hoặc thư mục ảnh qua CLI (mặc định bật Bilateral + LAB-CLAHE)
+.venv\Scripts\python.exe scripts\detect_yolo.py --model backend\models\best.pt --source path\to\image.jpg</pre>
             </div>
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Giai đoạn / Phương pháp đối sánh (Mục 2.4)</th>
-                  <th>Độ đo &amp; Trạng thái</th>
+                  <th>Phương pháp đối sánh (Mục 2.4)</th>
+                  <th>Độ đo &amp; Phạm vi</th>
                 </tr>
               </thead>
               <tbody id="evalProtocolBody"></tbody>
@@ -600,7 +562,7 @@
 
         <div class="ruled-panel">
           <div class="panel-header viewer-toolbar">
-            <h2>Danh mục Biển báo Đường bộ Việt Nam (QCVN 41:2019/BGTVT)</h2>
+            <h2>Danh mục Mẫu Biển báo Đường bộ Việt Nam (QCVN 41:2019/BGTVT)</h2>
             <div class="catalog-filter-bar" id="catalogFilterBar" role="group" aria-label="Lọc theo nhóm biển báo"></div>
           </div>
           <div class="catalog-grid" id="qcvnCatalogGrid"></div>

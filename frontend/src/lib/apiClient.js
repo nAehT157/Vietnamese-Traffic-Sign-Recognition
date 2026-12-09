@@ -1,5 +1,5 @@
 /**
- * RESTful API v1 Client for Vietnamese Traffic Sign Recognition Backend.
+ * RESTful API v1 Client for Static-Image Vietnamese Traffic Sign Recognition Backend.
  * Supports both unified server (:5050) and separated frontend (:3000) -> backend (:5050).
  */
 
@@ -38,15 +38,6 @@ export async function postProcessPayload(payload) {
     throw new Error(data.error || `HTTP ${resp.status}`);
   }
   return data;
-}
-
-export async function postDashcamStep(step, params) {
-  const resp = await fetch(`${API_BASE}/dashcam`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ step, params }),
-  });
-  return resp.json();
 }
 
 export async function uploadYoloWeightsFile(file) {

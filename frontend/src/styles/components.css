@@ -1059,48 +1059,6 @@ input[type="range"]::-webkit-slider-thumb {
   font-size: var(--text-xs);
 }
 
-/* Camera & Video Console */
-.stream-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-}
-
-.camera-stage {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  background: #0b0f0e;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-
-.camera-stage video,
-.camera-stage img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-}
-
-.dashcam-hud {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.7rem 1rem;
-  background: var(--gantry-bg-deep);
-  color: var(--gantry-fg);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  flex-wrap: wrap;
-}
-
-.log-stream {
-  max-height: 440px;
-  overflow-y: auto;
-}
-
 /* Tables, Code Blocks & QCVN Catalog */
 .data-table {
   width: 100%;

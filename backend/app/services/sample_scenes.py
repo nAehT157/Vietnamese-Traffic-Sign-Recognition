@@ -1,6 +1,6 @@
 """
 OpenCV geometric renderer for QCVN 41:2019/BGTVT traffic sign templates
-and realistic synthetic road scenes (960x540) + dashcam frame generator.
+and synthetic static street scenes (960x540).
 """
 
 from __future__ import annotations
@@ -379,61 +379,3 @@ def render_sample_scene(scene_id: str) -> tuple[np.ndarray, dict]:
         _blend_sign(canvas, patch, mask, item["x"], item["y"])
 
     return canvas, scene
-
-
-def render_dashcam_frame(step: int = 0) -> tuple[np.ndarray, dict]:
-    """
-    Generates an approaching simulated motorcycle/car dashcam frame (step 0..23)
-    so students can demonstrate continuous video/dashcam recognition live.
-    """
-    sequences = [
-        ("P.127-50", "W.224", "Đoạn đường đô thị — Giảm tốc 50 km/h, nhường người đi bộ"),
-        ("P.123a", "R.301d", "Ngã tư phía trước — Cấm rẽ trái, bắt buộc rẽ phải"),
-        ("P.122", "P.130", "Trạm kiểm soát giao thông — Dừng lại quan sát, cấm dừng đỗ"),
-    ]
-    seq_idx = (step // 8) % len(sequences)
-    local_t = (step % 8) / 7.0  # 0.0 (far) -> 1.0 (near)
-    code_right, code_left, route_note = sequences[seq_idx]
-
-    canvas = _draw_street_backdrop(960, 540, "day" if seq_idx != 2 else "overcast")
-
-    # Animate dashed road center lines shifting downward with vehicle motion
-    offset = int(local_t * 48)
-    cv2.fillPoly(
-        canvas,
-        [np.array([[346, 280], [614, 280], [920, 540], [40, 540]], dtype=np.int32)],
-        (68, 70, 72),
-        cv2.LINE_AA,
-    )
-    for seg_y in range(280 + (offset % 48), 530, 48):
-        y2 = min(536, seg_y + 24)
-        cv2.line(canvas, (480, seg_y), (480, y2), (226, 228, 228), 3, cv2.LINE_AA)
-
-    # Right-side sign grows and moves outward as vehicle approaches
-    sz_r = int(68 + local_t * 68)
-    xr = int(615 + local_t * 135)
-    yr = int(208 - local_t * 72)
-    px_r = xr + sz_r // 2
-    cv2.rectangle(canvas, (px_r - 3, yr + sz_r - 8), (px_r + 3, min(535, yr + sz_r * 3)), (192, 196, 200), -1)
-    patch_r, mask_r = render_sign_template(code_right, sz_r)
-    _blend_sign(canvas, patch_r, mask_r, xr, yr)
-
-    # Left-side sign slightly staggered
-    sz_l = int(58 + local_t * 58)
-    xl = int(300 - local_t * 135) - sz_l // 2
-    yl = int(218 - local_t * 62)
-    px_l = xl + sz_l // 2
-    cv2.rectangle(canvas, (px_l - 3, yl + sz_l - 8), (px_l + 3, min(535, yl + sz_l * 3)), (192, 196, 200), -1)
-    patch_l, mask_l = render_sign_template(code_left, sz_l)
-    _blend_sign(canvas, patch_l, mask_l, xl, yl)
-
-    # Subtle dashboard hood silhouette at bottom edge
-    hood = np.array([[120, 540], [230, 508], [730, 508], [840, 540]], dtype=np.int32)
-    cv2.fillPoly(canvas, [hood], (28, 32, 34), cv2.LINE_AA)
-
-    meta = {
-        "step": step,
-        "speed_kmh": int(42 - local_t * 8),
-        "route_note": route_note,
-    }
-    return canvas, meta

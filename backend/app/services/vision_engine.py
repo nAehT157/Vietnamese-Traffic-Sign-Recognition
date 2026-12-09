@@ -1,11 +1,11 @@
 """
-Real-time Digital Image Processing & Traffic Sign Recognition Pipeline (OpenCV).
-Implements the full 5-stage pipeline required by Course Topic #19:
-  0. Input & Optional Environmental Degradation (Noise, Blur, Brightness, Rotation)
-  1. Edge-Preserving Denoising (Bilateral Filter)
-  2. Local Contrast Enhancement on CIE LAB Lightness (CLAHE) + Histogram Analysis
-  3. HSV Chromatic Segmentation + Morphological Filtering + Canny Edge Extraction
-  4. Candidate ROI Extraction + Geometric/Chromatic/Template Classification (or YOLO .pt when present)
+Static-Image Digital Image Processing & Vietnamese Traffic Sign Recognition Engine.
+Implements a transparent 5-stage pipeline for QCVN 41:2019/BGTVT recognition:
+  S0. Input Image & Optional Environmental Degradation Lab (Noise, Blur, Brightness, Rotation)
+  S1. Edge-Preserving Denoising (Bilateral Filter)
+  S2. Local Contrast Enhancement on CIE LAB Lightness (CLAHE) + Histogram & Metrics
+  S3. HSV Chromatic Segmentation + Morphological Filtering + Canny Edge Extraction
+  S4. Static-Image Detection & Classification (Ultralytics YOLO with Agnostic NMS / Strict OpenCV QCVN / Hybrid)
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from app.domain.catalog import SIGN_BY_CODE, SIGN_CATEGORIES, TRAFFIC_SIGNS
+from app.domain.catalog import (
+    SIGN_BY_CODE,
+    SIGN_CATEGORIES,
+    TRAFFIC_SIGNS,
+    resolve_yolo_label,
+)
 from app.services.sample_scenes import render_sign_template
 
 
@@ -38,7 +43,7 @@ def _load_vietnamese_font(size: int = 16) -> ImageFont.FreeTypeFont | ImageFont.
     return ImageFont.load_default()
 
 
-def encode_jpeg_data_url(bgr: np.ndarray, quality: int = 90) -> str:
+def encode_jpeg_data_url(bgr: np.ndarray, quality: int = 92) -> str:
     ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not ok:
         return ""
@@ -78,7 +83,11 @@ def compute_psnr(ref_bgr: np.ndarray, target_bgr: np.ndarray) -> float:
     return round(10.0 * math.log10((255.0 ** 2) / mse), 2)
 
 
-def compute_histogram_series(before_bgr: np.ndarray, after_bgr: np.ndarray, bins: int = 64) -> dict[str, list[float]]:
+def compute_histogram_series(
+    before_bgr: np.ndarray,
+    after_bgr: np.ndarray,
+    bins: int = 64,
+) -> dict[str, list[float]]:
     """Computes normalized 64-bin luminance & RGB histograms for responsive SVG plotting."""
     g_before = cv2.cvtColor(before_bgr, cv2.COLOR_BGR2GRAY)
     g_after = cv2.cvtColor(after_bgr, cv2.COLOR_BGR2GRAY)
@@ -99,6 +108,10 @@ def compute_histogram_series(before_bgr: np.ndarray, after_bgr: np.ndarray, bins
 
 
 class TrafficSignVisionEngine:
+    """Static-image Vietnamese traffic sign processing and recognition engine."""
+
+    MAX_WORKING_SIDE = 1280
+
     def __init__(self, models_dir: Path, project_root: Path | None = None):
         self.models_dir = models_dir
         self.project_root = project_root or models_dir.parents[1]
@@ -108,7 +121,7 @@ class TrafficSignVisionEngine:
         self._build_reference_templates()
         self._discover_optional_weights()
 
-    def _build_reference_templates(self):
+    def _build_reference_templates(self) -> None:
         """Pre-computes 64x64 tight-cropped color, mask, and gradient templates for QCVN 41:2019."""
         sz = 64
         for sign in TRAFFIC_SIGNS:
@@ -121,47 +134,59 @@ class TrafficSignVisionEngine:
             ys, xs = np.where(crop_mask > 0)
             y1, y2 = int(ys.min()), int(ys.max()) + 1
             x1, x2 = int(xs.min()), int(xs.max()) + 1
+
             bgr = cv2.resize(raw_bgr[y1:y2, x1:x2], (sz, sz), interpolation=cv2.INTER_AREA)
             mask = cv2.resize(raw_mask[y1:y2, x1:x2], (sz, sz), interpolation=cv2.INTER_NEAREST)
-            # Neutralize exterior corners so correlation focuses strictly on the sign face
+
             bgr_masked = bgr.copy()
             bgr_masked[mask == 0] = (128, 128, 128)
             gray = cv2.cvtColor(bgr_masked, cv2.COLOR_BGR2GRAY)
             gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
             gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
             grad = cv2.magnitude(gx, gy)
+            core = gray[16:48, 16:48]
+            _, ink = cv2.threshold(core, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
             hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
             color_vec = self._hsv_signature(hsv, mask)
+
             self.templates[code] = {
                 "meta": sign,
                 "bgr": bgr_masked,
+                "gray": gray,
+                "core": core,
+                "ink": ink,
                 "grad": grad,
                 "mask": mask,
                 "color_vec": color_vec,
                 "thumb_url": encode_png_data_url(raw_bgr),
             }
 
-    def _discover_optional_weights(self):
-        search_dirs = [
-            self.models_dir,
-            self.project_root / "Vietnamese-Traffic-Sign-Recognition-main",
-        ]
+    def _discover_optional_weights(self) -> None:
+        if not self.models_dir.exists():
+            return
+        # Prefer best.pt explicitly before any other .pt file
+        preferred = self.models_dir / "best.pt"
         candidates: list[Path] = []
-        for d in search_dirs:
-            if d.exists():
-                candidates.extend(sorted(d.rglob("*.pt")))
-
+        if preferred.exists():
+            candidates.append(preferred)
+        for p in sorted(self.models_dir.glob("*.pt")):
+            if p != preferred:
+                candidates.append(p)
         for p in candidates:
             ok, _ = self.load_yolo_weights(p)
             if ok:
                 break
 
     def list_available_models(self) -> list[str]:
-        found: list[str] = []
-        if self.models_dir.exists():
-            for p in sorted(self.models_dir.glob("*.pt")):
-                found.append(p.name)
-        return found
+        if not self.models_dir.exists():
+            return []
+        return [p.name for p in sorted(self.models_dir.glob("*.pt"))]
+
+    def get_yolo_num_classes(self) -> int:
+        if self.yolo_model is None:
+            return 0
+        names = getattr(self.yolo_model, "names", None)
+        return len(names) if names else 0
 
     def load_yolo_weights(self, target: Path | str) -> tuple[bool, str]:
         try:
@@ -185,9 +210,10 @@ class TrafficSignVisionEngine:
     def _run_yolo_detections(
         self,
         bgr_img: np.ndarray,
-        union_closed: np.ndarray,
         conf_thresh: float,
         iou_thresh: float,
+        imgsz: int = 640,
+        agnostic_nms: bool = True,
     ) -> list[dict[str, Any]]:
         if self.yolo_model is None:
             return []
@@ -196,57 +222,63 @@ class TrafficSignVisionEngine:
             source=bgr_img,
             conf=conf_thresh,
             iou=iou_thresh,
+            imgsz=imgsz,
+            agnostic_nms=agnostic_nms,
             verbose=False,
         )
         if not results:
             return []
         res0 = results[0]
         names_map = res0.names or getattr(self.yolo_model, "names", {})
-        out: list[dict[str, Any]] = []
         if res0.boxes is None:
-            return out
+            return []
 
+        out: list[dict[str, Any]] = []
         for box in res0.boxes:
             xyxy = box.xyxy[0].cpu().numpy().tolist()
             x1, y1, x2, y2 = [int(round(v)) for v in xyxy]
             x1, y1 = max(0, x1), max(0, y1)
             x2, y2 = min(w, x2), min(h, y2)
-            if x2 <= x1 or y2 <= y1:
+            bw, bh = x2 - x1, y2 - y1
+            if bw < 10 or bh < 10:
+                continue
+            # Reject physically implausible non-sign slivers
+            aspect = bw / float(bh)
+            if not (0.28 <= aspect <= 3.5):
                 continue
 
             cls_id = int(box.cls[0].item())
             conf = float(box.conf[0].item())
             raw_label = str(names_map.get(cls_id, f"Class {cls_id}"))
 
-            # Match against QCVN catalog by code, Vietnamese/English name, or COCO stop sign
-            matched_meta = SIGN_BY_CODE.get(raw_label)
-            if matched_meta is None:
-                low = raw_label.lower()
-                if "stop" in low or "dừng" in low:
-                    matched_meta = SIGN_BY_CODE.get("P.122")
-                else:
-                    for item in TRAFFIC_SIGNS:
-                        if item["code"].lower() in low or item["name_vi"].lower() in low or item["name_en"].lower() in low:
-                            matched_meta = item
-                            break
+            # Exact 1-to-1 QCVN lookup (no collision-prone substring heuristics)
+            matched_meta = resolve_yolo_label(raw_label)
 
             roi_bgr = bgr_img[y1:y2, x1:x2]
-            roi_thumb = cv2.resize(roi_bgr, (96, 96), interpolation=cv2.INTER_AREA) if roi_bgr.size else bgr_img[:1, :1]
+            roi_thumb = (
+                cv2.resize(roi_bgr, (96, 96), interpolation=cv2.INTER_AREA)
+                if roi_bgr.size
+                else bgr_img[:1, :1]
+            )
 
             yc_x = ((x1 + x2) / 2.0) / float(w)
             yc_y = ((y1 + y2) / 2.0) / float(h)
-            yc_w = (x2 - x1) / float(w)
-            yc_h = (y2 - y1) / float(h)
+            yc_w = bw / float(w)
+            yc_h = bh / float(h)
 
             if matched_meta is not None:
-                cat_info = SIGN_CATEGORIES[matched_meta["category"]]
+                cat_key = matched_meta["category"]
+                cat_info = SIGN_CATEGORIES[cat_key]
                 code = matched_meta["code"]
+                tpl_code = matched_meta.get("template_code")
+                tpl_url = self.templates[tpl_code]["thumb_url"] if tpl_code in self.templates else ""
+
                 out.append({
                     "code": code,
                     "class_id": cls_id,
                     "name_vi": matched_meta["name_vi"],
                     "name_en": matched_meta["name_en"],
-                    "category": matched_meta["category"],
+                    "category": cat_key,
                     "category_vi": cat_info["name_vi"],
                     "action_vi": matched_meta["action_vi"],
                     "visual_cue": matched_meta["visual_cue"],
@@ -257,12 +289,12 @@ class TrafficSignVisionEngine:
                     "bbox_px": [x1, y1, x2, y2],
                     "bbox_yolo": [round(yc_x, 4), round(yc_y, 4), round(yc_w, 4), round(yc_h, 4)],
                     "roi_data_url": encode_jpeg_data_url(roi_thumb, 92),
-                    "template_data_url": self.templates[code]["thumb_url"],
+                    "template_data_url": tpl_url,
+                    "has_template": bool(tpl_url),
                     "top3": [{"code": code, "name_vi": matched_meta["name_vi"], "score": round(conf, 3)}],
                     "source_engine": "YOLO",
                 })
             else:
-                # Custom dataset class from user's trained .pt not in the 18 sample presets
                 out.append({
                     "code": f"CLS-{cls_id:02d}",
                     "class_id": cls_id,
@@ -270,7 +302,7 @@ class TrafficSignVisionEngine:
                     "name_en": f"YOLO Class #{cls_id}",
                     "category": "informatory",
                     "category_vi": "Nhãn mô hình YOLO",
-                    "action_vi": f"Đối tượng được phát hiện trực tiếp bởi mạng nơ-ron YOLO ({self.yolo_model_path}).",
+                    "action_vi": f"Đối tượng được phát hiện trực tiếp bởi mô hình YOLO ({self.yolo_model_path}).",
                     "visual_cue": "Trích xuất đặc trưng tích chập đa tỉ lệ (PANet/FPN)",
                     "confidence": round(conf, 3),
                     "detected_geometry": "YOLO Box",
@@ -279,19 +311,21 @@ class TrafficSignVisionEngine:
                     "bbox_px": [x1, y1, x2, y2],
                     "bbox_yolo": [round(yc_x, 4), round(yc_y, 4), round(yc_w, 4), round(yc_h, 4)],
                     "roi_data_url": encode_jpeg_data_url(roi_thumb, 92),
-                    "template_data_url": encode_jpeg_data_url(roi_thumb, 92),
+                    "template_data_url": "",
+                    "has_template": False,
                     "top3": [{"code": f"CLS-{cls_id:02d}", "name_vi": raw_label, "score": round(conf, 3)}],
                     "source_engine": "YOLO",
                 })
+
         return out
 
     @staticmethod
     def _hsv_masks(hsv: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        red1 = cv2.inRange(hsv, np.array([0, 70, 50]), np.array([12, 255, 255]))
-        red2 = cv2.inRange(hsv, np.array([165, 70, 50]), np.array([180, 255, 255]))
+        red1 = cv2.inRange(hsv, np.array([0, 75, 50]), np.array([11, 255, 255]))
+        red2 = cv2.inRange(hsv, np.array([166, 75, 50]), np.array([180, 255, 255]))
         red = cv2.bitwise_or(red1, red2)
-        blue = cv2.inRange(hsv, np.array([96, 75, 45]), np.array([134, 255, 255]))
-        yellow = cv2.inRange(hsv, np.array([15, 80, 65]), np.array([36, 255, 255]))
+        blue = cv2.inRange(hsv, np.array([96, 80, 45]), np.array([134, 255, 255]))
+        yellow = cv2.inRange(hsv, np.array([15, 85, 65]), np.array([35, 255, 255]))
         return red, blue, yellow
 
     @classmethod
@@ -335,8 +369,12 @@ class TrafficSignVisionEngine:
             h, w = out.shape[:2]
             mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), rotate_deg, 1.0)
             out = cv2.warpAffine(
-                out, mat, (w, h), flags=cv2.INTER_LINEAR,
-                borderMode=cv2.BORDER_CONSTANT, borderValue=(114, 114, 114),
+                out,
+                mat,
+                (w, h),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=(114, 114, 114),
             )
             applied.append(f"Xoay {rotate_deg:+.1f}°")
 
@@ -358,7 +396,10 @@ class TrafficSignVisionEngine:
         return out, applied
 
     @staticmethod
-    def _nms_boxes(boxes: list[tuple[int, int, int, int, float]], iou_thresh: float = 0.35) -> list[tuple[int, int, int, int]]:
+    def _nms_boxes(
+        boxes: list[tuple[int, int, int, int, float]],
+        iou_thresh: float = 0.35,
+    ) -> list[tuple[int, int, int, int]]:
         if not boxes:
             return []
         ordered = sorted(boxes, key=lambda b: b[4], reverse=True)
@@ -373,7 +414,6 @@ class TrafficSignVisionEngine:
                 inter = iw * ih
                 area_b = max(1, (kx2 - kx1) * (ky2 - ky1))
                 union = area_a + area_b - inter
-                # Discard nested boxes inside an already-kept outer sign rim
                 if inter / max(1, min(area_a, area_b)) > 0.72 or inter / max(1, union) > iou_thresh:
                     discard = True
                     break
@@ -382,11 +422,15 @@ class TrafficSignVisionEngine:
         return kept
 
     def _classify_roi(self, roi_bgr: np.ndarray, roi_union_mask: np.ndarray) -> dict[str, Any]:
+        """
+        Strict calibrated classical QCVN ROI classifier.
+        Uses true non-negative NCC (clamped at 0 instead of shifting [-1,1]->[0,1])
+        so uncorrelated background clutter never passes acceptance gates.
+        """
         sz = 64
         roi_resized = cv2.resize(roi_bgr, (sz, sz), interpolation=cv2.INTER_AREA)
         mask_resized = cv2.resize(roi_union_mask, (sz, sz), interpolation=cv2.INTER_NEAREST)
 
-        # Estimate shape geometry from largest contour inside the ROI mask
         contours, _ = cv2.findContours(mask_resized, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         detected_geom = "circle"
         circularity = 0.0
@@ -399,7 +443,7 @@ class TrafficSignVisionEngine:
                 circularity = 4.0 * math.pi * area / (peri * peri)
                 approx = cv2.approxPolyDP(cnt, 0.042 * peri, True)
                 vertices = len(approx)
-                x, y, bw, bh = cv2.boundingRect(cnt)
+                _, _, bw, bh = cv2.boundingRect(cnt)
                 extent = area / max(1.0, float(bw * bh))
                 if vertices == 3 or (extent < 0.62 and circularity < 0.72):
                     detected_geom = "triangle"
@@ -410,17 +454,16 @@ class TrafficSignVisionEngine:
                 else:
                     detected_geom = "circle"
 
-        roi_hsv = cv2.cvtColor(roi_resized, cv2.COLOR_BGR2HSV)
-        roi_color_vec = self._hsv_signature(roi_hsv, mask_resized)
-
         roi_masked = roi_resized.copy()
-        if np.count_nonzero(mask_resized) > 64:
-            # Fill interior holes of the sign silhouette so inner white/black symbols stay intact
+        filled_silhouette = mask_resized
+        if np.count_nonzero(mask_resized) > 64 and contours:
             filled_silhouette = np.zeros_like(mask_resized)
-            if contours:
-                hull = cv2.convexHull(max(contours, key=cv2.contourArea))
-                cv2.fillConvexPoly(filled_silhouette, hull, 255)
-                roi_masked[filled_silhouette == 0] = (128, 128, 128)
+            hull = cv2.convexHull(max(contours, key=cv2.contourArea))
+            cv2.fillConvexPoly(filled_silhouette, hull, 255)
+            roi_masked[filled_silhouette == 0] = (128, 128, 128)
+
+        roi_hsv = cv2.cvtColor(roi_resized, cv2.COLOR_BGR2HSV)
+        roi_color_vec = self._hsv_signature(roi_hsv, filled_silhouette)
 
         roi_gray = cv2.cvtColor(roi_masked, cv2.COLOR_BGR2GRAY)
         gx = cv2.Sobel(roi_gray, cv2.CV_32F, 1, 0, ksize=3)
@@ -429,71 +472,192 @@ class TrafficSignVisionEngine:
         roi_core = roi_gray[16:48, 16:48]
         _, roi_ink = cv2.threshold(roi_core, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
-        scored: list[tuple[float, str]] = []
+        scored: list[tuple[float, str, float, float, float, float]] = []
+        # Measure max per-channel color std inside the sign core (handles red-on-blue signs like P.130/P.131a)
+        core_bgr = roi_masked[16:48, 16:48]
+        core_std = float(np.max(np.std(core_bgr.astype(np.float32), axis=(0, 1))))
         for code, tpl in self.templates.items():
-            # 1. Color correlation
+            # 1. Chromatic signature agreement
             color_dist = float(np.linalg.norm(roi_color_vec - tpl["color_vec"]))
-            color_score = max(0.0, 1.0 - color_dist * 1.15)
+            color_score = max(0.0, 1.0 - color_dist * 1.25)
 
-            # 2. Structural Sobel gradient magnitude correlation
+            # 2. True non-negative Sobel gradient NCC
             grad_corr = float(cv2.matchTemplate(roi_grad, tpl["grad"], cv2.TM_CCOEFF_NORMED)[0, 0])
-            edge_score = max(0.0, (grad_corr + 1.0) * 0.5)
+            edge_score = max(0.0, grad_corr)
 
-            # 3. Masked BGR + Otsu Ink IoU inside inner symbol core (sharp 50 vs 60 & arrow discrimination)
+            # 3. True non-negative masked BGR + inner core NCC + Otsu ink IoU
             bgr_corr = float(cv2.matchTemplate(roi_masked, tpl["bgr"], cv2.TM_CCOEFF_NORMED)[0, 0])
-            tpl_gray = cv2.cvtColor(tpl["bgr"], cv2.COLOR_BGR2GRAY)
-            tpl_core = tpl_gray[16:48, 16:48]
-            core_corr = float(cv2.matchTemplate(roi_core, tpl_core, cv2.TM_CCOEFF_NORMED)[0, 0])
-            _, tpl_ink = cv2.threshold(tpl_core, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+            core_corr = float(cv2.matchTemplate(roi_core, tpl["core"], cv2.TM_CCOEFF_NORMED)[0, 0])
+            bgr_pos = max(0.0, bgr_corr)
+            core_pos = max(0.0, core_corr)
+
+            tpl_ink = tpl["ink"]
             ink_inter = float(np.count_nonzero((roi_ink > 0) & (tpl_ink > 0)))
             ink_union = float(np.count_nonzero((roi_ink > 0) | (tpl_ink > 0)))
-            ink_iou = ink_inter / ink_union if ink_union > 8 else 0.5
-            bgr_score = max(0.0, 0.35 * ((bgr_corr + 1.0) * 0.5) + 0.35 * ((core_corr + 1.0) * 0.5) + 0.30 * ink_iou)
+            ink_iou = ink_inter / ink_union if ink_union > 16 else 0.0
 
-            # 4. Geometry agreement bonus
+            appearance_score = 0.42 * bgr_pos + 0.35 * core_pos + 0.23 * ink_iou
+
+            # 4. Geometry agreement
             expected_geom = tpl["meta"]["geometry"]
             if expected_geom == detected_geom:
                 geom_score = 1.0
             elif {expected_geom, detected_geom} == {"circle", "octagon"}:
-                geom_score = 0.86
+                geom_score = 0.85
             else:
-                geom_score = 0.42
+                geom_score = 0.25
 
-            total = 0.40 * bgr_score + 0.28 * edge_score + 0.20 * color_score + 0.12 * geom_score
-            scored.append((total, code))
+            total = (
+                0.46 * appearance_score
+                + 0.24 * edge_score
+                + 0.20 * color_score
+                + 0.10 * geom_score
+            )
+            scored.append((total, code, bgr_pos, core_pos, color_score, edge_score))
 
         scored.sort(key=lambda item: item[0], reverse=True)
-        top3 = []
-        # Softmax-calibrated display scores across top candidates
+        best_total, best_code, best_bgr_pos, best_core_pos, best_color, best_edge = scored[0]
+
+        # Honest calibrated confidence (no artificial 52% floor)
+        confidence = float(min(0.99, max(0.0, best_total)))
+
         raw_vals = np.array([s[0] for s in scored[:5]], dtype=np.float64)
-        exp_vals = np.exp((raw_vals - np.max(raw_vals)) * 11.0)
+        exp_vals = np.exp((raw_vals - np.max(raw_vals)) * 12.0)
         probs = exp_vals / np.sum(exp_vals)
 
-        best_raw = scored[0][0]
-        confidence = float(min(0.99, max(0.52, best_raw * 1.08)))
-
+        top3 = []
         for idx in range(min(3, len(scored))):
             c_code = scored[idx][1]
             c_meta = SIGN_BY_CODE[c_code]
-            p_val = confidence if idx == 0 else round(float((1.0 - confidence) * probs[idx]), 3)
+            p_val = confidence if idx == 0 else float((1.0 - confidence) * probs[idx])
             top3.append({
                 "code": c_code,
                 "name_vi": c_meta["name_vi"],
-                "score": round(float(p_val), 3),
+                "score": round(p_val, 3),
             })
 
-        best_code = scored[0][1]
-        best_meta = SIGN_BY_CODE[best_code]
         return {
             "code": best_code,
-            "meta": best_meta,
+            "meta": SIGN_BY_CODE[best_code],
             "confidence": round(confidence, 3),
-            "raw_similarity": round(float(best_raw), 3),
+            "raw_similarity": round(float(best_total), 3),
+            "bgr_corr": round(float(best_bgr_pos), 3),
+            "core_corr": round(float(best_core_pos), 3),
+            "core_std": round(float(core_std), 2),
+            "color_score": round(float(best_color), 3),
+            "edge_score": round(float(best_edge), 3),
             "detected_geometry": detected_geom,
             "circularity": round(circularity, 3),
             "vertices": vertices,
             "top3": top3,
         }
+
+    def _run_opencv_detections(
+        self,
+        stage2_img: np.ndarray,
+        m_red: np.ndarray,
+        m_blue: np.ndarray,
+        m_yellow: np.ndarray,
+        union_closed: np.ndarray,
+        existing_detections: list[dict[str, Any]],
+        strict_fallback: bool = False,
+    ) -> list[dict[str, Any]]:
+        h, w = stage2_img.shape[:2]
+        min_side = max(26, int(min(h, w) * 0.045))
+        max_side = int(min(h, w) * 0.65)
+
+        raw_candidates: list[tuple[int, int, int, int, float]] = []
+        for source_mask in (m_red, m_blue, m_yellow, union_closed):
+            contours, _ = cv2.findContours(source_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for cnt in contours:
+                area = float(cv2.contourArea(cnt))
+                if area < float(min_side * min_side * 0.40):
+                    continue
+                x, y, bw, bh = cv2.boundingRect(cnt)
+                if bw < min_side or bh < min_side or bw > max_side or bh > max_side:
+                    continue
+                aspect = bw / float(bh)
+                if not (0.65 <= aspect <= 1.48):
+                    continue
+                hull = cv2.convexHull(cnt)
+                hull_area = float(cv2.contourArea(hull))
+                solidity = area / max(1.0, hull_area)
+                if solidity < 0.62:
+                    continue
+                raw_candidates.append((x, y, x + bw, y + bh, area * solidity))
+
+        merged_boxes = self._nms_boxes(raw_candidates, iou_thresh=0.35)
+
+        # Strict acceptance gates to eliminate background false positives (including solid colored disks/signs)
+        min_total = 0.70 if strict_fallback else 0.56
+        min_bgr_corr = 0.60 if strict_fallback else 0.42
+        min_core_corr = 0.50 if strict_fallback else 0.32
+        min_color = 0.55 if strict_fallback else 0.40
+        min_core_std = 12.0 if strict_fallback else 10.0
+
+        out: list[dict[str, Any]] = []
+        for x1, y1, x2, y2 in merged_boxes[:8]:
+            overlapped = False
+            for ydet in existing_detections:
+                yx1, yy1, yx2, yy2 = ydet["bbox_px"]
+                ix1, iy1 = max(x1, yx1), max(y1, yy1)
+                ix2, iy2 = min(x2, yx2), min(y2, yy2)
+                inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+                union = max(1, (x2 - x1) * (y2 - y1) + (yx2 - yx1) * (yy2 - yy1) - inter)
+                if inter / union > 0.25:
+                    overlapped = True
+                    break
+            if overlapped:
+                continue
+
+            rx1, ry1, rx2, ry2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
+            roi_bgr = stage2_img[ry1:ry2, rx1:rx2]
+            roi_mask = union_closed[ry1:ry2, rx1:rx2]
+            if roi_bgr.size == 0:
+                continue
+
+            cls_res = self._classify_roi(roi_bgr, roi_mask)
+            if (
+                cls_res["raw_similarity"] < min_total
+                or cls_res["bgr_corr"] < min_bgr_corr
+                or cls_res["core_corr"] < min_core_corr
+                or cls_res["core_std"] < min_core_std
+                or cls_res["color_score"] < min_color
+            ):
+                continue
+
+            meta = cls_res["meta"]
+            cat_info = SIGN_CATEGORIES[meta["category"]]
+
+            yc_x = ((x1 + x2) / 2.0) / float(w)
+            yc_y = ((y1 + y2) / 2.0) / float(h)
+            yc_w = (x2 - x1) / float(w)
+            yc_h = (y2 - y1) / float(h)
+
+            roi_thumb = cv2.resize(roi_bgr, (96, 96), interpolation=cv2.INTER_AREA)
+            out.append({
+                "code": cls_res["code"],
+                "class_id": meta["class_id"],
+                "name_vi": meta["name_vi"],
+                "name_en": meta["name_en"],
+                "category": meta["category"],
+                "category_vi": cat_info["name_vi"],
+                "action_vi": meta["action_vi"],
+                "visual_cue": meta["visual_cue"],
+                "confidence": cls_res["confidence"],
+                "detected_geometry": cls_res["detected_geometry"],
+                "circularity": cls_res["circularity"],
+                "vertices": cls_res["vertices"],
+                "bbox_px": [int(x1), int(y1), int(x2), int(y2)],
+                "bbox_yolo": [round(yc_x, 4), round(yc_y, 4), round(yc_w, 4), round(yc_h, 4)],
+                "roi_data_url": encode_jpeg_data_url(roi_thumb, 92),
+                "template_data_url": self.templates[cls_res["code"]]["thumb_url"],
+                "has_template": True,
+                "top3": cls_res["top3"],
+                "source_engine": "OpenCV-QCVN",
+            })
+
+        return out
 
     @staticmethod
     def _draw_annotated_output(bgr: np.ndarray, detections: list[dict[str, Any]]) -> np.ndarray:
@@ -537,15 +701,19 @@ class TrafficSignVisionEngine:
         p = params or {}
         t_start = time.perf_counter()
 
-        # Resize excessive uploads cleanly while preserving aspect ratio (max side 960)
+        # Preserve higher detail for static images (up to 1280px max side)
         h0, w0 = bgr_raw.shape[:2]
-        if max(h0, w0) > 960:
-            scale = 960.0 / float(max(h0, w0))
-            bgr_base = cv2.resize(bgr_raw, (int(w0 * scale), int(h0 * scale)), interpolation=cv2.INTER_AREA)
+        if max(h0, w0) > self.MAX_WORKING_SIDE:
+            scale = float(self.MAX_WORKING_SIDE) / float(max(h0, w0))
+            bgr_base = cv2.resize(
+                bgr_raw,
+                (int(round(w0 * scale)), int(round(h0 * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
         else:
             bgr_base = bgr_raw.copy()
 
-        # Parameters aligned with preprocessing_yolo.py defaults
+        # Preprocessing parameters (aligned with preprocessing_yolo.py)
         bilateral_d = max(1, min(15, int(p.get("bilateral_d", 5))))
         sigma_color = max(5.0, min(150.0, float(p.get("sigma_color", 40.0))))
         sigma_space = max(5.0, min(150.0, float(p.get("sigma_space", 40.0))))
@@ -554,16 +722,29 @@ class TrafficSignVisionEngine:
         enable_bilateral = bool(p.get("enable_bilateral", True))
         enable_clahe = bool(p.get("enable_clahe", True))
 
-        detector_mode = str(p.get("detector_mode", "hybrid")).lower()
-        yolo_conf = max(0.10, min(0.95, float(p.get("yolo_conf", 0.40))))
-        yolo_iou = max(0.15, min(0.90, float(p.get("yolo_iou", 0.45))))
+        # Detector parameters: default to pure YOLO when weights are loaded to eliminate OpenCV FP noise
+        requested_mode = str(p.get("detector_mode", "auto")).lower()
+        if requested_mode == "auto":
+            detector_mode = "yolo" if self.yolo_model is not None else "opencv"
+        elif requested_mode in ("yolo", "hybrid", "opencv"):
+            detector_mode = requested_mode
+        else:
+            detector_mode = "yolo" if self.yolo_model is not None else "opencv"
 
+        yolo_conf = max(0.10, min(0.95, float(p.get("yolo_conf", 0.45))))
+        yolo_iou = max(0.15, min(0.90, float(p.get("yolo_iou", 0.45))))
+        yolo_imgsz = int(p.get("yolo_imgsz", 640))
+        if yolo_imgsz not in (640, 800, 960):
+            yolo_imgsz = 640
+        agnostic_nms = bool(p.get("agnostic_nms", True))
+
+        # Environmental degradation lab parameters
         noise_sigma = max(0.0, min(40.0, float(p.get("noise_sigma", 0.0))))
         blur_kernel = max(1, min(11, int(p.get("blur_kernel", 1))))
         brightness_shift = max(-80.0, min(80.0, float(p.get("brightness_shift", 0.0))))
         rotate_deg = max(-20.0, min(20.0, float(p.get("rotate_deg", 0.0))))
 
-        # Stage 0: Input (plus optional environmental degradation for robustness lab)
+        # Stage 0: Input & Optional Degradation
         t0 = time.perf_counter()
         stage0_img, applied_deg = self._apply_degradation(
             bgr_base, noise_sigma, blur_kernel, brightness_shift, rotate_deg
@@ -573,7 +754,9 @@ class TrafficSignVisionEngine:
         # Stage 1: Bilateral Filter (Edge-preserving denoising)
         t1 = time.perf_counter()
         if enable_bilateral:
-            stage1_img = cv2.bilateralFilter(stage0_img, d=bilateral_d, sigmaColor=sigma_color, sigmaSpace=sigma_space)
+            stage1_img = cv2.bilateralFilter(
+                stage0_img, d=bilateral_d, sigmaColor=sigma_color, sigmaSpace=sigma_space
+            )
         else:
             stage1_img = stage0_img.copy()
         t_stage1 = (time.perf_counter() - t1) * 1000.0
@@ -598,19 +781,15 @@ class TrafficSignVisionEngine:
         kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
 
-        clean_masks = []
-        for raw_m in (mask_red, mask_blue, mask_yellow):
-            m = cv2.morphologyEx(raw_m, cv2.MORPH_OPEN, kernel_open)
-            m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, kernel_close)
-            clean_masks.append(m)
-        m_red, m_blue, m_yellow = clean_masks
+        m_red = cv2.morphologyEx(cv2.morphologyEx(mask_red, cv2.MORPH_OPEN, kernel_open), cv2.MORPH_CLOSE, kernel_close)
+        m_blue = cv2.morphologyEx(cv2.morphologyEx(mask_blue, cv2.MORPH_OPEN, kernel_open), cv2.MORPH_CLOSE, kernel_close)
+        m_yellow = cv2.morphologyEx(cv2.morphologyEx(mask_yellow, cv2.MORPH_OPEN, kernel_open), cv2.MORPH_CLOSE, kernel_close)
         union_mask = cv2.bitwise_or(cv2.bitwise_or(m_red, m_blue), m_yellow)
         union_closed = cv2.morphologyEx(union_mask, cv2.MORPH_CLOSE, kernel_close)
 
         gray_enh = cv2.cvtColor(stage2_img, cv2.COLOR_BGR2GRAY)
         edges = cv2.Canny(gray_enh, 70, 160)
 
-        # Build crisp diagnostic visualization plate for Stage 3
         stage3_vis = (stage2_img.astype(np.float32) * 0.22).astype(np.uint8)
         stage3_vis[m_red > 0] = (46, 46, 232)
         stage3_vis[m_blue > 0] = (224, 112, 24)
@@ -618,96 +797,34 @@ class TrafficSignVisionEngine:
         stage3_vis[edges > 0] = (170, 245, 208)
         t_stage3 = (time.perf_counter() - t3) * 1000.0
 
-        # Stage 4: Candidate ROI Extraction & Recognition (YOLO / Hybrid / OpenCV Baseline)
+        # Stage 4: Static-Image Detection & Classification
         t4 = time.perf_counter()
         h, w = stage2_img.shape[:2]
         detections: list[dict[str, Any]] = []
 
-        # 1. Run Ultralytics YOLO if loaded and requested ("yolo" or "hybrid")
         if self.yolo_model is not None and detector_mode in ("yolo", "hybrid"):
-            detections.extend(self._run_yolo_detections(stage2_img, union_closed, yolo_conf, yolo_iou))
+            detections.extend(
+                self._run_yolo_detections(
+                    stage2_img,
+                    conf_thresh=yolo_conf,
+                    iou_thresh=yolo_iou,
+                    imgsz=yolo_imgsz,
+                    agnostic_nms=agnostic_nms,
+                )
+            )
 
-        # 2. Run Classical OpenCV + QCVN Recognizer when mode is "opencv", or in "hybrid" for uncovered sign ROIs
-        if detector_mode in ("opencv", "hybrid"):
-            min_side = max(24, int(min(h, w) * 0.045))
-            max_side = int(min(h, w) * 0.65)
-
-            raw_candidates: list[tuple[int, int, int, int, float]] = []
-            for source_mask in (m_red, m_blue, m_yellow, union_closed):
-                contours, _ = cv2.findContours(source_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                for cnt in contours:
-                    area = float(cv2.contourArea(cnt))
-                    if area < float(min_side * min_side * 0.38):
-                        continue
-                    x, y, bw, bh = cv2.boundingRect(cnt)
-                    if bw < min_side or bh < min_side or bw > max_side or bh > max_side:
-                        continue
-                    aspect = bw / float(bh)
-                    if not (0.62 <= aspect <= 1.52):
-                        continue
-                    hull = cv2.convexHull(cnt)
-                    hull_area = float(cv2.contourArea(hull))
-                    solidity = area / max(1.0, hull_area)
-                    if solidity < 0.58:
-                        continue
-                    raw_candidates.append((x, y, x + bw, y + bh, area * solidity))
-
-            merged_boxes = self._nms_boxes(raw_candidates, iou_thresh=0.35)
-
-            for x1, y1, x2, y2 in merged_boxes[:8]:
-                # Skip if already covered by a YOLO detection box
-                overlapped = False
-                for ydet in detections:
-                    yx1, yy1, yx2, yy2 = ydet["bbox_px"]
-                    ix1, iy1 = max(x1, yx1), max(y1, yy1)
-                    ix2, iy2 = min(x2, yx2), min(y2, yy2)
-                    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
-                    union = max(1, (x2 - x1) * (y2 - y1) + (yx2 - yx1) * (yy2 - yy1) - inter)
-                    if inter / union > 0.30:
-                        overlapped = True
-                        break
-                if overlapped:
-                    continue
-
-                rx1, ry1, rx2, ry2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
-                roi_bgr = stage2_img[ry1:ry2, rx1:rx2]
-                roi_mask = union_closed[ry1:ry2, rx1:rx2]
-                if roi_bgr.size == 0:
-                    continue
-
-                cls_res = self._classify_roi(roi_bgr, roi_mask)
-                if cls_res["raw_similarity"] < 0.44:
-                    continue
-
-                meta = cls_res["meta"]
-                cat_info = SIGN_CATEGORIES[meta["category"]]
-
-                yc_x = ((x1 + x2) / 2.0) / float(w)
-                yc_y = ((y1 + y2) / 2.0) / float(h)
-                yc_w = (x2 - x1) / float(w)
-                yc_h = (y2 - y1) / float(h)
-
-                roi_thumb = cv2.resize(roi_bgr, (96, 96), interpolation=cv2.INTER_AREA)
-                detections.append({
-                    "code": cls_res["code"],
-                    "class_id": meta["class_id"],
-                    "name_vi": meta["name_vi"],
-                    "name_en": meta["name_en"],
-                    "category": meta["category"],
-                    "category_vi": cat_info["name_vi"],
-                    "action_vi": meta["action_vi"],
-                    "visual_cue": meta["visual_cue"],
-                    "confidence": cls_res["confidence"],
-                    "detected_geometry": cls_res["detected_geometry"],
-                    "circularity": cls_res["circularity"],
-                    "vertices": cls_res["vertices"],
-                    "bbox_px": [int(x1), int(y1), int(x2), int(y2)],
-                    "bbox_yolo": [round(yc_x, 4), round(yc_y, 4), round(yc_w, 4), round(yc_h, 4)],
-                    "roi_data_url": encode_jpeg_data_url(roi_thumb, 92),
-                    "template_data_url": self.templates[cls_res["code"]]["thumb_url"],
-                    "top3": cls_res["top3"],
-                    "source_engine": "OpenCV-QCVN",
-                })
+        if detector_mode == "opencv" or (detector_mode == "hybrid"):
+            detections.extend(
+                self._run_opencv_detections(
+                    stage2_img=stage2_img,
+                    m_red=m_red,
+                    m_blue=m_blue,
+                    m_yellow=m_yellow,
+                    union_closed=union_closed,
+                    existing_detections=detections,
+                    strict_fallback=(detector_mode == "hybrid" and self.yolo_model is not None),
+                )
+            )
 
         detections.sort(key=lambda d: d["confidence"], reverse=True)
         stage4_img = self._draw_annotated_output(stage2_img, detections)
@@ -723,23 +840,30 @@ class TrafficSignVisionEngine:
         if detector_mode == "yolo":
             active_engine_label = f"Ultralytics YOLO ({self.yolo_model_path or 'chưa nạp .pt'})"
         elif detector_mode == "opencv":
-            active_engine_label = "Baseline OpenCV + Mẫu QCVN 41:2019"
+            active_engine_label = "OpenCV HSV + Mẫu QCVN 41:2019"
         else:
             active_engine_label = (
-                f"Hybrid: YOLO ({self.yolo_model_path}) + OpenCV"
+                f"Hybrid: YOLO ({self.yolo_model_path}) + OpenCV lọc chặt"
                 if self.yolo_model
-                else "Hybrid: OpenCV + QCVN (Sẵn sàng nạp .pt)"
+                else "Hybrid: OpenCV + QCVN (Chưa nạp .pt)"
             )
+
+        s4_tech = (
+            f"YOLO {yolo_imgsz}px · conf≥{yolo_conf:.2f}"
+            if detector_mode == "yolo"
+            else ("OpenCV NCC + QCVN" if detector_mode == "opencv" else f"Hybrid {yolo_imgsz}px · conf≥{yolo_conf:.2f}")
+        )
 
         return {
             "engine_mode": active_engine_label,
+            "detector_mode": detector_mode,
             "yolo_loaded": self.yolo_model is not None,
             "yolo_model_path": self.yolo_model_path,
+            "yolo_num_classes": self.get_yolo_num_classes(),
             "resolution": {"width": w, "height": h},
             "applied_degradations": applied_deg,
             "timing": {
                 "total_ms": round(total_ms, 1),
-                "fps": round(1000.0 / max(1.0, total_ms), 1),
                 "stage0_ms": round(t_stage0, 2),
                 "stage1_ms": round(t_stage1, 2),
                 "stage2_ms": round(t_stage2, 2),
@@ -764,28 +888,36 @@ class TrafficSignVisionEngine:
                     "tech_label": "RGB / Giả lập môi trường" if applied_deg else f"RGB {w}×{h}",
                     "time_ms": round(t_stage0, 2),
                     "metric_badge": f"Lum {stats_in['mean_luminance']}",
-                    "rationale": "Ảnh gốc nạp vào hệ thống (kèm biến đổi nhiễu/mờ/ánh sáng/góc chụp nếu bật kiểm thử độ bền vững).",
-                    "image_url": encode_jpeg_data_url(stage0_img, 90),
+                    "rationale": "Ảnh tĩnh nạp vào hệ thống (kèm biến đổi nhiễu/mờ/ánh sáng/góc xoay nếu bật kiểm thử độ bền vững).",
+                    "image_url": encode_jpeg_data_url(stage0_img, 92),
                 },
                 {
                     "id": "bilateral",
                     "step_code": "S1",
                     "name": "Khử nhiễu Bilateral",
-                    "tech_label": f"d={bilateral_d}, σC={int(sigma_color)}, σS={int(sigma_space)}" if enable_bilateral else "Đã tắt bước lọc",
+                    "tech_label": (
+                        f"d={bilateral_d}, σC={int(sigma_color)}, σS={int(sigma_space)}"
+                        if enable_bilateral
+                        else "Đã tắt bước lọc"
+                    ),
                     "time_ms": round(t_stage1, 2),
                     "metric_badge": f"PSNR {psnr_bilateral} dB",
-                    "rationale": "Làm mịn nhiễu cảm biến trên nền đường/bầu trời nhưng giữ sắc nét biên hình học của biển báo nhờ trọng số không gian & cường độ.",
-                    "image_url": encode_jpeg_data_url(stage1_img, 90),
+                    "rationale": "Làm mịn nhiễu cảm biến trên nền đường/bầu trời nhưng giữ sắc nét biên hình học của biển báo nhờ trọng số không gian và cường độ.",
+                    "image_url": encode_jpeg_data_url(stage1_img, 92),
                 },
                 {
                     "id": "clahe",
                     "step_code": "S2",
                     "name": "Cân bằng LAB-CLAHE",
-                    "tech_label": f"Clip={clahe_clip:.1f}, Grid={clahe_grid}×{clahe_grid}" if enable_clahe else "Đã tắt CLAHE",
+                    "tech_label": (
+                        f"Clip={clahe_clip:.1f}, Grid={clahe_grid}×{clahe_grid}"
+                        if enable_clahe
+                        else "Đã tắt CLAHE"
+                    ),
                     "time_ms": round(t_stage2, 2),
-                    "metric_badge": f"ΔContrast {stats_enh['rms_contrast'] - stats_in['rms_contrast']:+.1f}",
-                    "rationale": "Tăng tương phản cục bộ riêng trên kênh độ chói L (không gian CIE LAB) để cứu chi tiết vùng ngược sáng/chiều tối mà không làm sai lệch màu đỏ-xanh-vàng.",
-                    "image_url": encode_jpeg_data_url(stage2_img, 90),
+                    "metric_badge": f"ΔRMS {stats_enh['rms_contrast'] - stats_in['rms_contrast']:+.1f}",
+                    "rationale": "Tăng tương phản cục bộ riêng trên kênh độ chói L (không gian CIE LAB) để cứu chi tiết vùng ngược sáng/thiếu sáng mà không lệch màu biển báo.",
+                    "image_url": encode_jpeg_data_url(stage2_img, 92),
                 },
                 {
                     "id": "segmentation",
@@ -795,17 +927,17 @@ class TrafficSignVisionEngine:
                     "time_ms": round(t_stage3, 2),
                     "metric_badge": f"Mask {mask_coverage}%",
                     "rationale": "Tách vùng màu đặc trưng biển báo (Đỏ, Xanh lam, Vàng) trong không gian HSV, đóng/mở hình thái học khử nhiễu hạt và trích biên Canny.",
-                    "image_url": encode_jpeg_data_url(stage3_vis, 90),
+                    "image_url": encode_jpeg_data_url(stage3_vis, 92),
                 },
                 {
                     "id": "recognition",
                     "step_code": "S4",
-                    "name": "Khoanh vùng & Phân loại",
-                    "tech_label": f"{len(detections)} biển báo phát hiện",
+                    "name": "Nhận dạng biển báo",
+                    "tech_label": s4_tech,
                     "time_ms": round(t_stage4, 2),
-                    "metric_badge": f"{round(1000.0 / max(1.0, total_ms), 1)} FPS",
-                    "rationale": "Lọc contour theo độ đặc & tỷ lệ khung, khử trùng lặp NMS, phân tích đa giác/độ tròn và đối sánh đặc trưng QCVN 41:2019 (hoặc suy luận YOLO).",
-                    "image_url": encode_jpeg_data_url(stage4_img, 92),
+                    "metric_badge": f"{len(detections)} biển",
+                    "rationale": "Phát hiện và phân loại biển báo theo chuẩn QCVN 41:2019/BGTVT với ánh xạ chính xác 52 lớp và lọc chồng lấn đa lớp (Agnostic NMS).",
+                    "image_url": encode_jpeg_data_url(stage4_img, 94),
                 },
             ],
             "detections": detections,

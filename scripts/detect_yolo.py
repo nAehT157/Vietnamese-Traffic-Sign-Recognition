@@ -1,105 +1,120 @@
 """
-Script độc lập nhận diện biển báo giao thông bằng Ultralytics YOLO trên Ảnh, Video hoặc Webcam
-(theo luồng thực hành chuẩn Ultralytics + OpenCV).
+Script CLI nhận diện biển báo giao thông Việt Nam trên ẢNH TĨNH bằng Ultralytics YOLO + OpenCV.
+Hỗ trợ 1 ảnh tĩnh hoặc cả thư mục ảnh tĩnh (không xử lý video/webcam).
+
+Mặc định:
+  - Bật tiền xử lý Bilateral + LAB-CLAHE đồng bộ với pipeline huấn luyện (`--no-preprocess` để tắt).
+  - Bật `agnostic_nms=True` chống trùng nhãn đa lớp trên cùng 1 biển báo.
+  - Ánh xạ chính xác 1-1 nhãn YOLO sang mã QCVN 41:2019/BGTVT.
 
 Ví dụ sử dụng:
-    # Nhận diện trên ảnh
-    .venv\\Scripts\\python.exe scripts/detect_yolo.py --model models/best.pt --source path/to/image.jpg
+    # Nhận diện 1 ảnh tĩnh và lưu kết quả
+    .venv\\Scripts\\python.exe scripts/detect_yolo.py --model backend/models/best.pt --source sample.jpg --save-dir outputs/
 
-    # Nhận diện trên video (.mp4)
-    .venv\\Scripts\\python.exe scripts/detect_yolo.py --model models/best.pt --source path/to/video.mp4
-
-    # Nhận diện trực tiếp qua Webcam
-    .venv\\Scripts\\python.exe scripts/detect_yolo.py --model models/best.pt --source 0
+    # Nhận diện hàng loạt toàn bộ ảnh trong thư mục ở độ phân giải 800px
+    .venv\\Scripts\\python.exe scripts/detect_yolo.py --model backend/models/best.pt --source test_images/ --imgsz 800 --save-dir outputs/
 """
 
 from __future__ import annotations
 
 import argparse
-import time
+import base64
+import sys
 from pathlib import Path
 
 import cv2
-from ultralytics import YOLO
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+
+from app.services.vision_engine import TrafficSignVisionEngine  # noqa: E402
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
-def apply_preprocessing(frame):
-    """Tiền xử lý khử nhiễu Bilateral + cân bằng tương phản LAB-CLAHE đồng bộ với đồ án."""
-    denoised = cv2.bilateralFilter(frame, d=5, sigmaColor=40, sigmaSpace=40)
-    lab = cv2.cvtColor(denoised, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_ch = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    l_eq = clahe.apply(l_ch)
-    return cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+def collect_images(source: Path) -> list[Path]:
+    if source.is_file():
+        if source.suffix.lower() not in IMAGE_EXTENSIONS:
+            raise ValueError(f"Chỉ hỗ trợ tệp ảnh tĩnh ({', '.join(sorted(IMAGE_EXTENSIONS))}): {source}")
+        return [source]
+    if source.is_dir():
+        files = sorted(p for p in source.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
+        if not files:
+            raise FileNotFoundError(f"Không tìm thấy tệp ảnh tĩnh nào trong thư mục: {source}")
+        return files
+    raise FileNotFoundError(f"Không tìm thấy đường dẫn ảnh hoặc thư mục: {source}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Nhận diện biển báo giao thông bằng YOLO + OpenCV")
-    parser.add_argument("--model", type=str, default="backend/models/best.pt", help="Đường dẫn file trọng số .pt (ví dụ: backend/models/best.pt)")
-    parser.add_argument("--source", type=str, required=True, help="Đường dẫn ảnh, video hoặc '0' cho webcam")
-    parser.add_argument("--conf", type=float, default=0.40, help="Ngưỡng độ tin cậy (Confidence threshold)")
-    parser.add_argument("--iou", type=float, default=0.45, help="Ngưỡng NMS IoU")
-    parser.add_argument("--preprocess", action="store_true", help="Bật tiền xử lý Bilateral + LAB-CLAHE trước khi đưa vào YOLO")
-    parser.add_argument("--save", type=str, default="", help="Đường dẫn lưu ảnh/video kết quả (tùy chọn)")
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Nhận diện biển báo giao thông trên ảnh tĩnh (YOLO + OpenCV)")
+    parser.add_argument("--model", type=str, default="backend/models/best.pt", help="Đường dẫn tệp trọng số .pt")
+    parser.add_argument("--source", type=str, required=True, help="Đường dẫn tệp ảnh tĩnh hoặc thư mục ảnh tĩnh")
+    parser.add_argument("--conf", type=float, default=0.45, help="Ngưỡng tin cậy YOLO (mặc định 0.45)")
+    parser.add_argument("--iou", type=float, default=0.45, help="Ngưỡng NMS IoU (mặc định 0.45)")
+    parser.add_argument("--imgsz", type=int, default=640, choices=[640, 800, 960], help="Kích thước ảnh suy luận YOLO")
+    parser.add_argument("--no-preprocess", action="store_true", help="Tắt tiền xử lý Bilateral + LAB-CLAHE")
+    parser.add_argument("--no-agnostic-nms", action="store_true", help="Tắt lọc chồng lấn đa lớp (Agnostic NMS)")
+    parser.add_argument("--save-dir", type=str, default="", help="Thư mục lưu ảnh kết quả đã gắn nhãn")
+    parser.add_argument("--show", action="store_true", help="Mở cửa sổ xem ảnh kết quả (chỉ áp dụng khi nạp 1 ảnh)")
     args = parser.parse_args()
 
+    source_path = Path(args.source)
+    images = collect_images(source_path)
+
+    engine = TrafficSignVisionEngine(PROJECT_ROOT / "backend" / "models", PROJECT_ROOT)
     model_path = Path(args.model)
-    if not model_path.exists():
-        print(f"[WARN] Chưa tìm thấy {model_path}, chuyển sang trọng số mặc định yolov8n.pt để kiểm thử luồng chạy.")
-        model = YOLO("yolov8n.pt")
-    else:
-        model = YOLO(str(model_path))
+    if model_path.exists():
+        ok, msg = engine.load_yolo_weights(model_path)
+        print(f"[INFO] {msg}")
+        if not ok:
+            raise RuntimeError(msg)
+    elif engine.yolo_model is None:
+        raise FileNotFoundError(f"Không tìm thấy trọng số YOLO tại: {model_path}")
 
-    # Trường hợp nguồn là Ảnh tĩnh
-    if args.source != "0" and Path(args.source).suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}:
-        img = cv2.imread(args.source)
-        if img is None:
-            raise ValueError(f"Không đọc được ảnh: {args.source}")
-        proc = apply_preprocessing(img) if args.preprocess else img
-        results = model.predict(source=proc, conf=args.conf, iou=args.iou, verbose=False)
-        annotated = results[0].plot()
-        if args.save:
-            cv2.imwrite(args.save, annotated)
-            print(f"[INFO] Đã lưu ảnh kết quả tại: {args.save}")
-        cv2.imshow("YOLO Traffic Sign Recognition", annotated)
-        cv2.waitKey(0)
-        cv2.destroyAllWindows()
-        return
+    save_dir = Path(args.save_dir) if args.save_dir else None
+    if save_dir is not None:
+        save_dir.mkdir(parents=True, exist_ok=True)
 
-    # Trường hợp nguồn là Video hoặc Webcam
-    cap_src = 0 if args.source == "0" else args.source
-    cap = cv2.VideoCapture(cap_src)
-    if not cap.isOpened():
-        raise RuntimeError(f"Không mở được nguồn video/camera: {args.source}")
+    params = {
+        "detector_mode": "yolo",
+        "yolo_conf": args.conf,
+        "yolo_iou": args.iou,
+        "yolo_imgsz": args.imgsz,
+        "agnostic_nms": not args.no_agnostic_nms,
+        "enable_bilateral": not args.no_preprocess,
+        "enable_clahe": not args.no_preprocess,
+    }
 
-    writer = None
-    if args.save:
-        fps_out = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        writer = cv2.VideoWriter(args.save, cv2.VideoWriter_fourcc(*"mp4v"), fps_out, (w, h))
+    total_signs = 0
+    for img_path in images:
+        bgr = cv2.imread(str(img_path))
+        if bgr is None:
+            print(f"[WARN] Không đọc được ảnh: {img_path}")
+            continue
 
-    print("[INFO] Đang chạy nhận diện YOLO thời gian thực. Nhấn phím 'q' để thoát.")
-    while True:
-        t0 = time.perf_counter()
-        ret, frame = cap.read()
-        if not ret:
-            break
-        proc = apply_preprocessing(frame) if args.preprocess else frame
-        results = model.predict(source=proc, conf=args.conf, iou=args.iou, verbose=False)
-        annotated = results[0].plot()
-        fps = 1.0 / max(1e-3, time.perf_counter() - t0)
-        cv2.putText(annotated, f"FPS: {fps:.1f}", (16, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 230, 118), 2, cv2.LINE_AA)
-        if writer is not None:
-            writer.write(annotated)
-        cv2.imshow("YOLO Traffic Sign Recognition", annotated)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
+        result = engine.process_frame(bgr, params)
+        dets = result["detections"]
+        total_signs += len(dets)
+        print(f"\n[IMAGE] {img_path.name} ({result['timing']['total_ms']:.1f} ms) -> {len(dets)} biển báo:")
+        for idx, d in enumerate(dets, start=1):
+            print(f"  #{idx} {d['code']:10s} | {d['name_vi']} | conf={d['confidence']:.3f} | bbox={d['bbox_px']}")
 
-    cap.release()
-    if writer is not None:
-        writer.release()
-    cv2.destroyAllWindows()
+        s4_url = result["stages"][4]["image_url"]
+        _, b64_data = s4_url.split(",", 1)
+        annotated = cv2.imdecode(np.frombuffer(base64.b64decode(b64_data), dtype=np.uint8), cv2.IMREAD_COLOR)
+
+        if save_dir is not None and annotated is not None:
+            out_file = save_dir / f"{img_path.stem}_detected.jpg"
+            cv2.imwrite(str(out_file), annotated)
+            print(f"  [SAVED] {out_file}")
+
+        if args.show and len(images) == 1 and annotated is not None:
+            cv2.imshow("VN-TSR Static Image Detection", annotated)
+            cv2.waitKey(0)
+            cv2.destroyAllWindows()
+
+    print(f"\n[DONE] Đã xử lý {len(images)} ảnh tĩnh, tổng cộng phát hiện {total_signs} biển báo.")
 
 
 if __name__ == "__main__":

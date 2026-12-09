@@ -1,4 +1,5 @@
 
+import argparse
 import cv2
 import yaml
 import random
@@ -45,12 +46,13 @@ CLASS_VIE_FILE = DATASET_DIR / "classes_vie.txt"
 
 OUTPUT_DIR = PROJECT_DIR / "preprocessing_output"
 
-# Image configuration
-IMG_SIZE = 640
+# Image configuration (800 preserves small distant signs better than 640)
+IMG_SIZE = 800
 
 # Dataset configuration
 VAL_RATIO = 0.15
-AUGMENT_COPIES = 2
+# Default 0 offline copies so Ultralytics handles traffic-sign-safe online augmentation cleanly
+AUGMENT_COPIES = 0
 
 # Language: "en" or "vie"
 LANGUAGE = "vie"
@@ -1933,7 +1935,45 @@ def print_summary():
 # 22. MAIN
 # ============================================================
 
+def _build_transforms(img_size: int):
+    global preprocess_transform
+    preprocess_transform = A.Compose(
+        [
+            A.LongestMaxSize(max_size=img_size),
+            A.PadIfNeeded(
+                min_height=img_size,
+                min_width=img_size,
+                border_mode=cv2.BORDER_CONSTANT,
+                value=(114, 114, 114),
+                position="center",
+            ),
+        ],
+        bbox_params=A.BboxParams(
+            format="yolo",
+            label_fields=["class_labels"],
+            min_visibility=0.0,
+        ),
+    )
+
+
 def main():
+    global IMG_SIZE, VAL_RATIO, AUGMENT_COPIES, CLASS_NAMES
+
+    parser = argparse.ArgumentParser(description="Preprocess Vietnamese Traffic Signs Dataset for YOLO")
+    parser.add_argument("--imgsz", type=int, default=IMG_SIZE, help="Kích thước ảnh chuẩn hóa (mặc định 800)")
+    parser.add_argument("--val-ratio", type=float, default=VAL_RATIO, help="Tỷ lệ tập validation (mặc định 0.15)")
+    parser.add_argument(
+        "--augment-copies",
+        type=int,
+        default=AUGMENT_COPIES,
+        help="Số bản tăng cường offline cho mỗi ảnh train (mặc định 0 để tránh double-augmentation với YOLO)",
+    )
+    args = parser.parse_args()
+
+    IMG_SIZE = args.imgsz
+    VAL_RATIO = args.val_ratio
+    AUGMENT_COPIES = max(0, args.augment_copies)
+    _build_transforms(IMG_SIZE)
 
     print("\n")
 
@@ -1947,8 +1987,6 @@ def main():
     check_dataset()
 
     # 2. Load class names
-    global CLASS_NAMES
-
     CLASS_NAMES = load_class_names(
         LANGUAGE
     )

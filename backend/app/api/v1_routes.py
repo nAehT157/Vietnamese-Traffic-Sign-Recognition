@@ -1,4 +1,4 @@
-"""RESTful API v1 Endpoints for Vietnamese Traffic Sign Recognition."""
+"""RESTful API v1 Endpoints for Static-Image Vietnamese Traffic Sign Recognition."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from werkzeug.utils import secure_filename
 
 from app.core.config import MODELS_DIR
 from app.domain.catalog import DATASET_METADATA, SIGN_CATEGORIES, TRAFFIC_SIGNS
-from app.services.sample_scenes import SAMPLE_SCENES, render_dashcam_frame, render_sample_scene
+from app.services.sample_scenes import SAMPLE_SCENES, render_sample_scene
 from app.services.vision_engine import TrafficSignVisionEngine, encode_jpeg_data_url
 
 api_v1 = Blueprint("api_v1", __name__, url_prefix="/api/v1")
@@ -65,13 +65,15 @@ def health():
     return jsonify({
         "status": "ok",
         "service": "vn-traffic-sign-recognition-api",
+        "scope": "static-image",
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_model_path": eng.yolo_model_path,
+        "yolo_num_classes": eng.get_yolo_num_classes(),
     })
 
 
 def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
-    """Builds initial catalog, sample street scenes, dataset metadata, and initial S0..S4 result."""
+    """Builds initial catalog, synthetic QCVN scenes, dataset metadata, and initial S0..S4 result."""
     if not hasattr(eng, "_cached_cards"):
         sample_cards = []
         for scene in SAMPLE_SCENES:
@@ -81,7 +83,7 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
                 "id": scene["id"],
                 "title": scene["title"],
                 "condition": scene["condition"],
-                "thumb_url": encode_jpeg_data_url(thumb_small, 84),
+                "thumb_url": encode_jpeg_data_url(thumb_small, 86),
             })
 
         catalog_items = []
@@ -106,7 +108,12 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
         except Exception:
             trained_metrics = None
 
-    initial_result = eng.process_frame(eng._cached_init_bgr)
+    # Initial specimen is a synthetic QCVN graphic scene -> use hybrid (strict OpenCV fallback)
+    # so the initial demo plate always shows accurate detections cleanly, while uploaded real photos default to YOLO.
+    initial_result = eng.process_frame(
+        eng._cached_init_bgr,
+        {"detector_mode": "hybrid" if eng.yolo_model is not None else "opencv"},
+    )
 
     return {
         "sample_cards": eng._cached_cards,
@@ -115,6 +122,7 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
         "dataset_meta": DATASET_METADATA,
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_path": eng.yolo_model_path,
+        "yolo_num_classes": eng.get_yolo_num_classes(),
         "available_models": eng.list_available_models(),
         "trained_metrics": trained_metrics,
         "initial_result": initial_result,
@@ -123,7 +131,7 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
 
 @api_v1.route("/bootstrap", methods=["GET"])
 def bootstrap():
-    """Returns initial catalog, sample street scenes, dataset metadata, and initial S0..S4 result."""
+    """Returns initial catalog, sample scenes, dataset metadata, and initial S0..S4 result."""
     eng = _get_engine()
     return jsonify(build_bootstrap_payload(eng))
 
@@ -133,20 +141,8 @@ def process_image():
     eng = _get_engine()
     bgr, params = _decode_request_image()
     if bgr is None:
-        return jsonify({"error": "Không đọc được dữ liệu ảnh đầu vào. Vui lòng chọn tệp JPG/PNG hợp lệ."}), 400
+        return jsonify({"error": "Không đọc được dữ liệu ảnh đầu vào. Vui lòng chọn tệp JPG/PNG/WebP/BMP hợp lệ."}), 400
     result = eng.process_frame(bgr, params)
-    return jsonify(result)
-
-
-@api_v1.route("/dashcam", methods=["POST"])
-def process_dashcam():
-    eng = _get_engine()
-    payload = request.get_json(silent=True) or {}
-    step = int(payload.get("step", 0))
-    params = payload.get("params", {})
-    frame, meta = render_dashcam_frame(step)
-    result = eng.process_frame(frame, params)
-    result["dashcam"] = meta
     return jsonify(result)
 
 
@@ -167,6 +163,7 @@ def load_or_upload_model():
             "message": msg,
             "yolo_loaded": eng.yolo_model is not None,
             "yolo_path": eng.yolo_model_path,
+            "yolo_num_classes": eng.get_yolo_num_classes(),
             "available_models": eng.list_available_models(),
         }), (200 if ok else 400)
 
@@ -185,5 +182,6 @@ def load_or_upload_model():
         "message": msg,
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_path": eng.yolo_model_path,
+        "yolo_num_classes": eng.get_yolo_num_classes(),
         "available_models": eng.list_available_models(),
     }), (200 if ok else 400)

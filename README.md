@@ -1,343 +1,130 @@
-# VN-TSR — Hệ thống Nhận dạng Biển báo Giao thông Việt Nam & Phòng thí nghiệm Xử lý Ảnh số
+# VN-TSR — Hệ thống Nhận dạng Biển báo Giao thông Việt Nam trên Ảnh tĩnh
 
-> **Đồ án cuối kỳ môn Xử lý ảnh số (Đề tài 19): Trực quan hóa toàn diện chuỗi tiền xử lý ảnh OpenCV, phân đoạn không gian màu HSV & hình thái học, kết hợp suy luận Ultralytics YOLOv8 theo kiến trúc phân tầng Frontend SPA & RESTful API.**
+> **Đồ án cuối kỳ môn Xử lý ảnh số (Đề tài 19): Hệ thống nhận dạng biển báo giao thông Việt Nam (QCVN 41:2019/BGTVT) tập trung hoàn toàn cho ảnh tĩnh, kết hợp chuỗi tiền xử lý OpenCV minh bạch 5 bước (`S0 → S4`) và suy luận Ultralytics YOLOv8.**
 
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![OpenCV 4.x](https://img.shields.io/badge/OpenCV-4.13-5C3EE8.svg?style=flat-square&logo=opencv&logoColor=white)](https://opencv.org/)
+[![OpenCV 4.x](https://img.shields.io/badge/OpenCV-4.x-5C3EE8.svg?style=flat-square&logo=opencv&logoColor=white)](https://opencv.org/)
 [![Ultralytics YOLO](https://img.shields.io/badge/Ultralytics-YOLOv8-00FFFF.svg?style=flat-square)](https://docs.ultralytics.com/)
 [![Flask REST API](https://img.shields.io/badge/Flask-RESTful%20API-000000.svg?style=flat-square&logo=flask)](https://flask.palletsprojects.com/)
-[![Docker Compose](https://img.shields.io/badge/Docker-Compose%20Ready-2496ED.svg?style=flat-square&logo=docker&logoColor=white)](https://www.docker.com/)
 
 ---
 
-## Mục lục
+## 1. Phạm vi & Kiến trúc hệ thống
 
-1. [Tổng quan dự án](#1-tổng-quan-dự-án)
-2. [Kiến trúc hệ thống & Cấu trúc thư mục](#2-kiến-trúc-hệ-thống--cấu-trúc-thư-mục)
-3. [Điểm nhấn kỹ thuật bám sát thang điểm đồ án](#3-điểm-nhấn-kỹ-thuật-bám-sát-thang-điểm-đồ-án)
-4. [Hướng dẫn cài đặt & Chạy ứng dụng](#4-hướng-dẫn-cài-đặt--chạy-ứng-dụng)
-5. [Huấn luyện & Nạp trọng số Ultralytics YOLO](#5-huấn-luyện--nạp-trọng-số-ultralytics-yolo)
-6. [Đặc tả RESTful API v1](#6-đặc-tả-restful-api-v1)
-7. [Bộ dữ liệu & Trọng số mô hình](#7-bộ-dữ-liệu--trọng-số-mô-hình)
-8. [Kịch bản trình diễn bảo vệ đồ án](#8-kịch-bản-trình-diễn-bảo-vệ-đồ-án)
-9. [Hồ sơ sản phẩm](#9-hồ-sơ-sản-phẩm)
-10. [Hệ thống thiết kế giao diện](#10-hệ-thống-thiết-kế-giao-diện)
-11. [Kiểm thử tự động & Tài liệu nguồn](#11-kiểm-thử-tự-động--tài-liệu-nguồn)
-
----
-
-## 1. Tổng quan dự án
-
-**VN-TSR** giải quyết bài toán phát hiện và phân loại biển báo đường bộ Việt Nam theo quy chuẩn **QCVN 41:2019/BGTVT** (trên tập dữ liệu **Vietnamese Traffic Signs Dataset** gồm 3.216 ảnh từ Kaggle).
-
-Khác với các giao diện demo hộp đen chỉ trả về ảnh cuối cùng, hệ thống được thiết kế như một **Bàn soi Quang học & Phòng thí nghiệm Xử lý ảnh trực tiếp**, cho phép giảng viên và sinh viên kiểm chứng tức thì từng bước biến đổi toán học trên ảnh, kéo thanh trượt thay đổi tham số và kiểm thử trên cả **Ảnh tĩnh**, **Tệp Video (`.mp4`)**, **Webcam trực tiếp** lẫn **Camera hành trình xe giả lập**.
+**VN-TSR** chỉ xử lý **ảnh tĩnh** (tải tệp JPG/PNG/WebP/BMP, kéo thả, dán từ clipboard `Ctrl+V`, hoặc chọn cảnh mẫu QCVN). Chức năng video/webcam/dashcam đã được loại bỏ khỏi mã nguồn để tập trung tối đa vào độ chính xác nhận diện biển báo trên ảnh tĩnh.
 
 ```text
-Frontend Web SPA (frontend/, ES Modules :3000 / :5050)
+Frontend Web SPA (frontend/, ES Modules — 2 tab: Phòng thí nghiệm ảnh & Thực nghiệm/QCVN)
        │
        │  HTTP JSON / Multipart RESTful API (/api/v1/*)
        ▼
 Flask RESTful API Service (backend/app/api/v1_routes.py :5050)
        │
-       ├──► Tầng Tiền xử lý Ảnh số OpenCV
-       │      ├─ S0: Ảnh đầu vào & giả lập suy giảm môi trường
-       │      ├─ S1: Lọc song phương bảo toàn biên
-       │      ├─ S2: Cân bằng tương phản CIE LAB CLAHE + Histogram
-       │      └─ S3: HSV + Hình thái học + Biên Canny
+       ├──► Tầng Tiền xử lý Ảnh số OpenCV (tối đa 1280px cạnh dài)
+       │      ├─ S0: Ảnh tĩnh đầu vào & giả lập suy giảm môi trường (nhiễu, mờ, sáng, xoay)
+       │      ├─ S1: Lọc song phương bảo toàn biên (Bilateral Filter)
+       │      ├─ S2: Cân bằng tương phản cục bộ kênh L (CIE LAB CLAHE) + Histogram
+       │      └─ S3: Phân đoạn màu HSV + Hình thái học + Trích biên Canny
        │
-       └──► Tầng Phát hiện & Phân loại Lai
-              ├─ Deep Learning: Ultralytics YOLOv8 (.pt)
-              └─ Classical: Contour/NMS + Đặc trưng hình học + QCVN 41:2019
+       └──► Tầng Phát hiện & Phân loại Ảnh tĩnh (S4)
+              ├─ Ultralytics YOLOv8 (.pt): 52 lớp, ánh xạ chính xác 1-1 mã QCVN, Agnostic NMS
+              ├─ OpenCV Baseline: Tương quan NCC không âm (đã siết ngưỡng chống báo giả)
+              └─ Hybrid: YOLO chính + bổ sung OpenCV lọc chặt cho cảnh đồ họa QCVN
 ```
 
 ---
 
-## 2. Kiến trúc hệ thống & Cấu trúc thư mục
+## 2. Các cải tiến giảm tỷ lệ nhận diện sai
 
-Dự án tuân thủ cấu trúc phân tách rõ ràng giữa giao diện, dịch vụ API, dữ liệu, vận hành và tài liệu:
+1. **Ánh xạ chính xác 1-1 cho toàn bộ 52 lớp YOLO → QCVN 41:2019** (`backend/app/domain/catalog.py`): loại bỏ hoàn toàn kiểu so khớp chuỗi con gây đổi sai nhãn (ví dụ lỗi `Cấm dừng và đỗ xe` bị biến thành `P.122 STOP`, hay `Cấm rẽ phải và quay đầu` bị gán nhầm thành `P.123b`).
+2. **Loại bỏ nhiễu False Positive từ nhánh OpenCV** (`backend/app/services/vision_engine.py`):
+   - Khi tải lên ảnh thực tế và đã nạp `best.pt`, giao diện tự động chọn **Ultralytics YOLO thuần** thay vì ép chạy thêm OpenCV lên đèn xe/biển quảng cáo.
+   - Nhánh OpenCV chuyển sang tương quan NCC không âm `max(0, corr)`, thêm cổng kiểm tra đồng thời hình ảnh + màu sắc + độ tương đồng và bỏ sàn độ tin cậy giả `52%`.
+3. **Lọc chồng lấn đa lớp (`agnostic_nms=True`) & tùy chọn `imgsz` (`640/800/960`)**: ngăn 2 lớp khác nhau cùng gắn lên một biển báo và tăng độ chi tiết cho biển báo nhỏ trên ảnh tĩnh.
+4. **Sửa lỗi cấu hình huấn luyện YOLO (`scripts/train_yolo.py`, `scripts/preprocessing_yolo.py`)**:
+   - Tắt tuyệt đối **`fliplr=0.0` và `flipud=0.0`** (tránh lật ngược nhãn trái/phải và đảo gương chữ số tốc độ `40/50/60/80`).
+   - Tắt **`erasing=0.0`**, giảm biến dạng màu `hsv_s=0.3`, `hsv_v=0.3`, bật `cos_lr=True`, `close_mosaic=15`, nâng mặc định khuyến nghị lên `yolov8s.pt` ở `imgsz=800`.
+5. **Đồng bộ tiền xử lý CLI ảnh tĩnh (`scripts/detect_yolo.py`)**: chỉ xử lý 1 ảnh tĩnh hoặc thư mục ảnh tĩnh, bật mặc định tiền xử lý Bilateral + LAB-CLAHE và `agnostic_nms=True`.
+
+---
+
+## 3. Cấu trúc thư mục
 
 ```text
 .
-├── backend/                     # Dịch vụ RESTful API Python Flask + OpenCV + Ultralytics YOLO
+├── backend/
 │   ├── app/
-│   │   ├── api/                 # Endpoints RESTful (/api/v1/health, /bootstrap, /process, /dashcam, /models)
-│   │   ├── core/                # Cấu hình môi trường & đường dẫn
-│   │   ├── domain/              # Danh mục 18 lớp biển báo QCVN 41:2019 & thông số dataset
-│   │   └── services/            # Engine xử lý ảnh 5 bước & bộ sinh cảnh giao thông 960x540
-│   ├── models/                  # Thư mục chứa trọng số YOLO (best.pt, metrics.json)
-│   ├── tests/                   # Suite kiểm thử tự động API & độ chính xác nhận dạng 12/12
-│   ├── Dockerfile
-│   ├── main.py
-│   └── requirements.txt
-│
-├── frontend/                    # Tầng Giao diện Web SPA độc lập (ES Modules thuần, không cần bundler)
-│   ├── public/fonts/            # 30 tệp WOFF2 Be Vietnam Pro & JetBrains Mono tự host offline
-│   ├── src/
-│   │   ├── components/          # Bàn soi kéo rèm (Split-Curtain), biểu đồ SVG Histogram, sổ ROI
-│   │   ├── features/            # Phòng thí nghiệm Pipeline, Luồng Video/Webcam, Quản lý .pt, Danh mục QCVN
-│   │   ├── lib/                 # Tầng giao tiếp RESTful API (apiClient.js)
-│   │   ├── styles/              # Design Tokens, Base, Layout, Components tách biệt
-│   │   └── main.js
-│   ├── Dockerfile
-│   └── index.html
-│
-├── docs/                        # Kiến trúc, Kịch bản bảo vệ (DEMO_RUNBOOK), Đặc tả API & Học liệu môn học
-│   ├── assets/screenshots/      # Ảnh chụp giao diện desktop
-│   └── course-materials/        # Đề cương đồ án và bài giảng PDF gốc
-├── ops/                         # Cấu hình tham số mẫu cho buổi bảo vệ (ops/demo-presets/)
-├── scripts/                     # Công cụ CLI tiền xử lý (preprocessing_yolo.py), train & detect YOLO
-├── .env.example
-├── docker-compose.yml
+│   │   ├── api/v1_routes.py         # RESTful API: /health, /bootstrap, /process, /models
+│   │   ├── core/config.py           # Cấu hình môi trường & đường dẫn
+│   │   ├── domain/catalog.py        # Danh mục QCVN 41:2019 & bảng ánh xạ chính xác 52 lớp
+│   │   └── services/
+│   │       ├── vision_engine.py     # Pipeline xử lý ảnh tĩnh 5 bước (S0..S4)
+│   │       └── sample_scenes.py     # Bộ vẽ 18 mẫu QCVN & 6 cảnh mẫu tĩnh
+│   ├── models/                      # Trọng số YOLO (best.pt, metrics.json)
+│   ├── tests/test_vision_api.py     # Kiểm thử API, ánh xạ 52 lớp, chống báo giả & 12/12 mẫu
+│   └── main.py
+├── frontend/
+│   ├── index.html                   # Giao diện 2 tab: Phòng thí nghiệm ảnh & Thực nghiệm/QCVN
+│   └── src/
+│       ├── components/              # Bàn soi kéo rèm, biểu đồ Histogram, sổ kết quả ROI
+│       ├── features/                # pipelineLab.js, modelManager.js, qcvnCatalog.js
+│       ├── lib/apiClient.js
+│       └── styles/
+├── scripts/
+│   ├── download_dataset.py          # Tải dataset Kaggle maitam/vietnamese-traffic-signs
+│   ├── preprocessing_yolo.py        # Tiền xử lý Bilateral + LAB-CLAHE + Resize/Pad (mặc định 800px)
+│   ├── train_yolo.py                # Huấn luyện YOLOv8 an toàn cho biển báo (fliplr=0, erasing=0)
+│   └── detect_yolo.py               # Nhận diện CLI cho 1 ảnh tĩnh hoặc thư mục ảnh tĩnh
 └── run_demo.bat
 ```
 
 ---
 
-## 3. Điểm nhấn kỹ thuật bám sát thang điểm đồ án
+## 4. Hướng dẫn chạy & Huấn luyện
 
-- **Pipeline 5 bước tường minh (`S0` → `S4`):** Hiển thị đồng thời dải phim 5 bước và bàn soi kéo rèm giữa **Ảnh đầu vào (`S0`)**, **Lọc song phương bảo toàn biên (`S1`)**, **Cân bằng tương phản cục bộ trên kênh độ chói L của không gian CIE LAB (`S2`)**, **Mặt nạ phân đoạn màu HSV + Hình thái học + Biên Canny (`S3`)** và **Khoanh vùng phân loại (`S4`)**.
-- **Đo lường định lượng thời gian thực:** Tính trực tiếp độ chói trung bình, độ tương phản RMS, chỉ số **PSNR (dB)**, **Entropy thông tin (bit)**, thời gian thực thi (ms/FPS) và vẽ biểu đồ **Histogram** trước/sau CLAHE.
-- **Phòng thí nghiệm Độ bền vững & Ablation (Mục 2.4, 2.5):** Cho phép bật/tắt từng khâu tiền xử lý và thêm nhiễu Gaussian, làm mờ Gaussian, thay đổi phơi sáng, nghiêng góc chụp ngay trên giao diện.
-- **Ba chế độ suy luận linh hoạt:** Chuyển đổi tức thì giữa **Hybrid (YOLO + Tiền xử lý OpenCV)**, **Thuần Ultralytics YOLO (`.pt`)** và **Baseline OpenCV + Mẫu QCVN 41:2019**.
-
-### Cấu hình tiền xử lý tham chiếu
-
-Các giá trị mặc định đồng bộ với pipeline chuẩn hóa dữ liệu của nhóm:
-
-| Tham số | Giá trị |
-|---|---:|
-| Kích thước ảnh (`IMG_SIZE`) | `640 × 640` |
-| Bilateral Filter | `d=5`, `sigmaColor=40`, `sigmaSpace=40` |
-| CLAHE | `clipLimit=2.0`, `tileGridSize=(8, 8)` |
-| Letterbox padding | `(114, 114, 114)` |
-| Tỷ lệ validation | `0.15` |
-| Random seed | `42` |
-
----
-
-## 4. Hướng dẫn cài đặt & Chạy ứng dụng
-
-### Cách 1: Chạy trực tiếp trên Windows (Khuyến nghị khi bảo vệ đồ án)
-
-Nhấp đúp vào tệp `run_demo.bat` hoặc chạy trên PowerShell:
+### Chạy giao diện Web Demo trên Windows
 
 ```powershell
 .\.venv\Scripts\python.exe backend\main.py
 ```
 
-Sau đó mở trình duyệt tại địa chỉ: `http://127.0.0.1:5050`
+Mở trình duyệt tại `http://127.0.0.1:5050` — tải ảnh tĩnh từ máy, kéo thả hoặc nhấn **`Ctrl+V`** để dán trực tiếp ảnh vào bàn soi quang học.
 
-Giao diện được thiết kế cho desktop với chiều rộng làm việc tối thiểu 1200 px ở cỡ chữ mặc định.
-
-### Cách 2: Chạy phân tách bằng Docker Compose
-
-```bash
-cp .env.example .env
-docker compose up --build
-```
-
-- Giao diện Frontend Nginx: `http://localhost:3000`
-- Dịch vụ Backend RESTful API: `http://localhost:5050/api/v1/health`
-
----
-
-## 5. Huấn luyện & Nạp trọng số Ultralytics YOLO
+### Huấn luyện lại mô hình YOLO với cấu hình chuẩn (khuyến nghị)
 
 ```powershell
-# Bước 1: Tải dataset Kaggle & chạy tiền xử lý Bilateral + LAB-CLAHE chuẩn 640x640
+# 1. Tải dataset (nếu chưa có) & tiền xử lý Bilateral + LAB-CLAHE ở độ phân giải 800x800
 .\.venv\Scripts\python.exe scripts\download_dataset.py
-.\.venv\Scripts\python.exe scripts\preprocessing_yolo.py
+.\.venv\Scripts\python.exe scripts\preprocessing_yolo.py --imgsz 800 --augment-copies 0
 
-# Bước 2: Huấn luyện YOLOv8 và tự động xuất backend/models/best.pt + metrics.json
-.\.venv\Scripts\python.exe scripts\train_yolo.py --epochs 50 --imgsz 640 --batch 16
+# 2. Huấn luyện YOLOv8s (fliplr=0, erasing=0, cos_lr=True) -> tự động cập nhật backend/models/best.pt
+.\.venv\Scripts\python.exe scripts\train_yolo.py --base-model yolov8s.pt --epochs 100 --imgsz 800 --batch 16
 
-# Bước 3: Hoặc chạy nhận diện độc lập bằng cửa sổ OpenCV trên Ảnh / Video / Webcam
-.\.venv\Scripts\python.exe scripts\detect_yolo.py --model backend\models\best.pt --source video.mp4 --preprocess
+# 3. Nhận diện ảnh tĩnh hoặc cả thư mục ảnh qua CLI
+.\.venv\Scripts\python.exe scripts\detect_yolo.py --model backend\models\best.pt --source path\to\image.jpg --save-dir outputs
 ```
-
-Bạn cũng có thể bấm nút **Nạp tệp .pt** ngay trên thanh công cụ bên trái của giao diện Web để tải bất kỳ tệp trọng số `.pt` nào vào hệ thống mà không cần khởi động lại server.
 
 ---
 
-## 6. Đặc tả RESTful API v1
-
-Tất cả endpoint được định tuyến dưới tiền tố `/api/v1` và hỗ trợ CORS cho tầng `frontend/`.
+## 5. Đặc tả RESTful API v1
 
 | Phương thức | Đường dẫn | Chức năng |
 |---|---|---|
-| `GET` | `/api/v1/health` | Kiểm tra trạng thái máy chủ và trọng số YOLO đang nạp. |
-| `GET` | `/api/v1/bootstrap` | Trả về danh mục 18 biển báo QCVN 41:2019, 6 cảnh mẫu, thông số dataset và dữ liệu khởi tạo. |
-| `POST` | `/api/v1/process` | Thực thi pipeline S0–S4, tính PSNR/Histogram và nhận diện từ tệp ảnh, `image_base64` hoặc `scene_id`. |
-| `POST` | `/api/v1/dashcam` | Sinh và xử lý khung hình thứ `step` của camera hành trình giả lập. |
-| `POST` | `/api/v1/models` | Tải trọng số `.pt` mới vào `backend/models/` hoặc kích hoạt mô hình theo tên. |
+| `GET` | `/api/v1/health` | Kiểm tra trạng thái máy chủ, phạm vi `static-image` và mô hình YOLO đang nạp. |
+| `GET` | `/api/v1/bootstrap` | Trả về danh mục 18 mẫu QCVN, 6 cảnh mẫu tĩnh, thông số dataset, metrics và kết quả khởi tạo. |
+| `POST` | `/api/v1/process` | Thực thi pipeline S0–S4 và nhận diện từ tệp ảnh tải lên (`multipart`), `image_base64` hoặc `scene_id`. |
+| `POST` | `/api/v1/models` | Tải tệp trọng số `.pt` mới vào `backend/models/` hoặc nạp lại trọng số theo tên. |
 
 ---
 
-## 7. Bộ dữ liệu & Trọng số mô hình
-
-> Repository không phân phối kèm `dataset/` hoặc `preprocessing_output/`. Hai thư mục này chỉ được tạo cục bộ khi cần huấn luyện và đã được loại khỏi Git/Docker context.
-
-### Nguồn dữ liệu
-
-- **Nguồn:** [Vietnam Traffic Signs, bản 8](https://www.kaggle.com/datasets/maitam/vietnamese-traffic-signs/versions/8), do [maitam](https://www.kaggle.com/maitam) công bố trên Kaggle.
-- **Giấy phép dữ liệu:** [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
-- **Quy mô:** 3.216 ảnh đường phố thực tế tại Việt Nam, định dạng RGB JPEG.
-- **Nhãn YOLO:** `class_id x_center y_center width height`, chuẩn hóa trong đoạn `[0, 1]`.
-
-```text
-dataset/
-└── maitam/vietnamese-traffic-signs/versions/8/archive/
-    ├── images/
-    ├── labels/
-    ├── split_dataset/
-    │   ├── train_files.txt
-    │   └── test_files.txt
-    ├── classes.txt
-    ├── classes_en.txt
-    └── classes_vie.txt
-```
-
-Để tạo cấu trúc trên ở máy cục bộ, chạy `scripts/download_dataset.py`. Sau đó chạy `scripts/preprocessing_yolo.py` để tạo `preprocessing_output/yolo_final/` và `data.yaml`.
-
-### Trọng số mô hình
-
-Đặt kết quả huấn luyện trong `backend/models/`:
-
-- `best.pt`: trọng số Ultralytics YOLOv8 huấn luyện theo `preprocessing_output/data.yaml`.
-- `metrics.json` *(tùy chọn)*: các chỉ số `accuracy`, `precision`, `recall`, `f1`, `map50` và `map50_95` để giao diện hiển thị kết quả thực nghiệm.
-
-Khi chưa có `best.pt`, ứng dụng vẫn hoạt động bằng pipeline OpenCV và đối sánh đặc trưng QCVN 41:2019.
-
----
-
-## 8. Kịch bản trình diễn bảo vệ đồ án
-
-### Bước 1 — Khởi động hệ thống
-
-Chạy `run_demo.bat` hoặc:
-
-```powershell
-.\.venv\Scripts\python.exe backend\main.py
-```
-
-Mở `http://127.0.0.1:5050`.
-
-### Bước 2 — Chứng minh pipeline ảnh trung gian
-
-1. Trong tab **Phòng thí nghiệm Pipeline**, chọn cảnh **Chiều tối: Cấm dừng đỗ & Cấm rẽ trái**.
-2. Bấm lần lượt **S0 → S1 → S2 → S3 → S4** và kéo rèm so sánh:
-   - **S1 — Bilateral Filter:** nền đường giảm nhiễu nhưng biên tròn của biển báo được bảo toàn.
-   - **S2 — LAB-CLAHE:** Histogram được giãn trên kênh độ chói, làm rõ biển báo tối mà không làm sai lệch màu đỏ/xanh.
-   - **S3 — HSV + Morphology + Canny:** quan sát mặt nạ màu và biên của vùng ứng viên.
-   - **S4 — Nhận dạng:** đối chiếu ROI thực tế với mẫu QCVN 41:2019.
-
-### Bước 3 — Ablation và kiểm thử độ bền vững
-
-1. Tắt **Bật cân bằng LAB-CLAHE** để quan sát thay đổi độ tương phản RMS.
-2. Thêm **Nhiễu Gaussian** và **Góc nghiêng** để kiểm tra độ bền vững.
-3. So sánh ba phương pháp: **Hybrid YOLO + OpenCV**, **Ultralytics YOLO** và **Baseline OpenCV HSV**.
-
-### Bước 4 — Video, Webcam và hành trình giả lập
-
-Chuyển sang tab **Video, Webcam & Hành trình**, sau đó tải video `.mp4`, dùng Webcam hoặc chạy mô phỏng hành trình để theo dõi FPS và nhật ký nhận dạng theo thời gian thực.
-
----
-
-## 9. Hồ sơ sản phẩm
-
-### Người dùng và mục tiêu
-
-- **Sinh viên thực hiện đồ án:** thực nghiệm tiền xử lý, kiểm tra độ bền vững và trình diễn trực tiếp trong buổi bảo vệ.
-- **Giảng viên và hội đồng:** quan sát từng bước trung gian, kiểm tra tham số Bilateral Filter, CLAHE, phân đoạn màu và biên.
-
-Ứng dụng vừa là chương trình nhận dạng trên ảnh, Webcam và camera hành trình giả lập, vừa là phòng thí nghiệm trực quan hóa toàn bộ chuỗi xử lý ảnh số.
-
-### Định vị sản phẩm
-
-Thay vì hoạt động như hộp đen chỉ trả về nhãn cuối cùng, VN-TSR hiển thị chuỗi:
-
-```text
-Ảnh gốc
-  → Giả lập suy giảm chất lượng
-  → Bilateral Filter
-  → LAB-CLAHE + Histogram
-  → HSV + Morphology + Canny
-  → ROI + Bounding Box + Phân loại
-```
-
-### Năng lực chính
-
-- Ba chế độ đầu vào: ảnh/cảnh mẫu, Webcam và camera hành trình giả lập.
-- Pipeline OpenCV chạy thật, tính PSNR, độ tương phản RMS, entropy, thời gian xử lý và Histogram.
-- Hỗ trợ mô hình `.pt`/`.onnx` để so sánh Classical CV, Deep Learning hoặc Hybrid.
-- Phòng thí nghiệm tham số cho Bilateral, CLAHE, nhiễu, mờ, độ sáng, tương phản và góc xoay.
-- Khu vực dataset và đánh giá ghi rõ đâu là số liệu đo trực tiếp, đâu là cấu hình chờ kết quả huấn luyện.
-
-### Nguyên tắc sản phẩm
-
-1. **Tường minh thuật toán:** mọi bước đều có ảnh trung gian và chỉ số định lượng.
-2. **Chạy được ngay:** luôn có cảnh mẫu và kịch bản hành trình để trình diễn.
-3. **Trung thực học thuật:** không trình bày số liệu huấn luyện chưa được đo như kết quả thật.
-4. **Hỗ trợ vấn đáp:** giao diện rõ trên máy chiếu, phản hồi nhanh và giải thích được lựa chọn kỹ thuật.
-
-### Bối cảnh vận hành và căn cứ học thuật
-
-- Mục tiêu chính là trình diễn trực tiếp trên Windows trong phòng học hoặc hội trường, thường qua máy chiếu/màn hình lớn.
-- Chức năng được đối chiếu với đặc tả đề tài và thang điểm trong `docs/course-materials/19. Ứng dụng nhận dạng biển báo gia.txt` và `docs/course-materials/YeuCau_DoAn_XuLyAnh.pdf`.
-- Mã tiền xử lý tham chiếu nằm trong `scripts/preprocessing_yolo.py`; mọi số liệu đánh giá phải đến từ phiên chạy hoặc tệp metrics thực tế, không dùng số liệu giả lập như kết quả huấn luyện.
-
----
-
-## 10. Hệ thống thiết kế giao diện
-
-**Creative North Star:** “Gantry Cao tốc Bắc–Nam & Bàn soi Quang học”. Thanh điều hướng lấy cảm hứng từ bảng chỉ dẫn cao tốc; vùng làm việc sử dụng nền trung tính để không làm sai lệch cảm nhận màu HSV và biển báo QCVN 41:2019.
-
-### Màu sắc
-
-| Token | Giá trị | Vai trò |
-|---|---:|---|
-| Gantry Emerald | `#0b3b2e` | Thanh tiêu đề, nút chính, đường độ chói sau CLAHE |
-| Gantry Deep Pine | `#072920` | Tab đang mở, bước đang soi, HUD camera |
-| Signal Red | `#c81e1e` | Biển cấm và kênh đỏ Histogram |
-| Signal Cobalt | `#0050a8` | Biển hiệu lệnh/chỉ dẫn và kênh xanh Histogram |
-| Signal Amber | `#92400e` | Biển cảnh báo và trạng thái suy giảm môi trường |
-| Optical Bench | `#f2f5f3` | Nền trung tính của ứng dụng |
-| Panel White | `#ffffff` | Bảng điều khiển |
-| Light-Trap Well | `#141917` | Giếng tối quanh ảnh xử lý |
-
-> **Signal Quarantine Rule:** đỏ, xanh cobalt và hổ phách chỉ được dùng khi mang ngữ nghĩa biển báo, cảnh báo hoặc kênh màu; không dùng như màu trang trí.
-
-### Kiểu chữ và bố cục
-
-- **Be Vietnam Pro:** tiêu đề và nội dung, tối ưu khả năng đọc tiếng Việt trên máy chiếu.
-- **JetBrains Mono:** mã bước S0–S4, FPS, PSNR và tọa độ YOLO với chữ số thẳng hàng.
-- Khung desktop tối đa `1600px`; lưới ba cột `280px · 1fr · 312px`; bàn soi tỷ lệ `16:9`.
-- Bảng ngoài bo góc `12px`, nút và ô điều khiển bo góc `6px`; phân lớp bằng viền thay vì lạm dụng bóng đổ.
-
-### Thành phần đặc trưng
-
-- **Pipeline Route Strip:** dải trạng thái S0–S4 hiển thị bước đang soi và chỉ số đo.
-- **Split-Curtain Loupe:** rèm kéo so sánh hai bước xử lý, hỗ trợ chuột và phím mũi tên.
-- **Ruled Panel:** bảng điều khiển nền trắng, viền mảnh, không lồng nhiều lớp thẻ.
-
-### Quy tắc triển khai giao diện
-
-- Giữ cỡ chữ nhãn tối thiểu `12px` và dùng `tabular-nums` cho PSNR, FPS, thời gian và tọa độ.
-- Đặt ảnh xử lý trong giếng tối `#141917` để biên Canny, mặt nạ HSV và ROI dễ quan sát.
-- Không dùng emoji thay cho biểu tượng SVG; không dùng tiêu đề gradient, hiệu ứng neon hoặc thẻ bo góc lồng nhiều lớp.
-- Bảng chính bo góc `12px`; nút và điều khiển bo góc `6px`; phân cấp bằng viền `1px` và sắc độ bề mặt.
-- Bóng đổ chỉ dành cho núm kéo của **Split-Curtain Loupe**, giúp thể hiện rõ khả năng tương tác.
-
-Các token được triển khai trong `frontend/src/styles/tokens.css`; bố cục và thành phần nằm trong `base.css`, `layout.css` và `components.css`.
-
----
-
-## 11. Kiểm thử tự động & Phạm vi tài liệu
-
-Chạy bộ kiểm thử tự động xác nhận API và độ chính xác nhận dạng 12/12 biển báo mẫu:
+## 6. Kiểm thử tự động
 
 ```powershell
 .\.venv\Scripts\python.exe backend\tests\test_vision_api.py
 ```
 
-`README.md` là tài liệu trung tâm, hợp nhất kiến trúc, REST API, kịch bản demo, quy ước dataset/trọng số, hồ sơ sản phẩm và hệ thống thiết kế của VN-TSR.
+Bộ kiểm thử xác nhận:
+- Endpoint `/api/v1/dashcam` đã bị xóa (`404`) và hệ thống chạy phạm vi `static-image`.
+- Ánh xạ chính xác 100% toàn bộ 52 lớp trong `backend/models/best.pt` sang mã QCVN 41:2019 (không còn lỗi `P.130 → P.122`).
+- Không phát sinh nhận diện giả (0 false positives) trên ảnh nhiễu màu đỏ/xanh/vàng không phải biển báo.
+- Đạt `12/12` biển báo trên 6 cảnh mẫu QCVN ở chế độ OpenCV baseline.

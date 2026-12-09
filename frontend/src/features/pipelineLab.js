@@ -1,5 +1,6 @@
 /**
- * Pipeline Lab Feature Module: Parameter Sliders, Specimen Shelf & Stage Comparison.
+ * Static-Image Pipeline Lab Feature Module:
+ * Upload/Drag-Drop/Paste Image, Parameter Sliders, Specimen Shelf & Stage Comparison.
  */
 
 import { renderDetections, escapeHtml } from "../components/detectionLedger.js";
@@ -11,6 +12,8 @@ export function initPipelineLab() {
     sourceMode: "scene",
     activeSceneId: "urban_no_entry_speed",
     uploadedFile: null,
+    yoloAvailable: false,
+    userOverrodeMode: false,
     selectedStageIndex: 4,
     lastResult: null,
     debounceTimer: null,
@@ -38,9 +41,13 @@ export function initPipelineLab() {
   const sourceResolution = document.getElementById("sourceResolution");
   const resetParamsBtn = document.getElementById("resetParamsBtn");
   const specimenGrid = document.getElementById("specimenGrid");
+  const downloadResultBtn = document.getElementById("downloadResultBtn");
 
   const detectorModeSelect = document.getElementById("detectorModeSelect");
   const yoloConfSlider = document.getElementById("yoloConfSlider");
+  const yoloImgszSelect = document.getElementById("yoloImgszSelect");
+  const agnosticNmsChk = document.getElementById("agnosticNmsChk");
+
   const enableBilateralChk = document.getElementById("enableBilateralChk");
   const bilateralDSlider = document.getElementById("bilateralDSlider");
   const sigmaColorSlider = document.getElementById("sigmaColorSlider");
@@ -72,11 +79,17 @@ export function initPipelineLab() {
   const detectedCountBadge = document.getElementById("detectedCountBadge");
   const detectionList = document.getElementById("detectionList");
 
+  function setYoloAvailable(available) {
+    state.yoloAvailable = Boolean(available);
+  }
+
   function readParams() {
     return {
       detector_mode: detectorModeSelect.value,
       yolo_conf: parseFloat(yoloConfSlider.value),
       yolo_iou: 0.45,
+      yolo_imgsz: parseInt(yoloImgszSelect.value, 10) || 640,
+      agnostic_nms: agnosticNmsChk.checked,
       enable_bilateral: enableBilateralChk.checked,
       bilateral_d: parseInt(bilateralDSlider.value, 10),
       sigma_color: parseFloat(sigmaColorSlider.value),
@@ -136,13 +149,22 @@ export function initPipelineLab() {
     rotateSlider,
   ].forEach((el) => el.addEventListener("input", () => scheduleRun(140)));
 
-  [detectorModeSelect, enableBilateralChk, enableClaheChk].forEach((el) =>
+  detectorModeSelect.addEventListener("change", () => {
+    state.userOverrodeMode = true;
+    scheduleRun(20);
+  });
+
+  [yoloImgszSelect, agnosticNmsChk, enableBilateralChk, enableClaheChk].forEach((el) =>
     el.addEventListener("change", () => scheduleRun(20))
   );
 
   resetParamsBtn.addEventListener("click", () => {
-    detectorModeSelect.value = "hybrid";
-    yoloConfSlider.value = "0.40";
+    state.userOverrodeMode = false;
+    detectorModeSelect.value =
+      state.sourceMode === "upload" && state.yoloAvailable ? "yolo" : "hybrid";
+    yoloConfSlider.value = "0.45";
+    yoloImgszSelect.value = "640";
+    agnosticNmsChk.checked = true;
     enableBilateralChk.checked = true;
     bilateralDSlider.value = "5";
     sigmaColorSlider.value = "40";
@@ -163,6 +185,16 @@ export function initPipelineLab() {
     runPipeline();
   });
 
+  downloadResultBtn.addEventListener("click", () => {
+    const s4 = state.lastResult?.stages?.[4];
+    if (!s4?.image_url) return;
+    const link = document.createElement("a");
+    link.href = s4.image_url;
+    const baseName = state.uploadedFile?.name?.replace(/\.[^.]+$/, "") || state.activeSceneId || "result";
+    link.download = `vn-tsr_${baseName}_s4.jpg`;
+    link.click();
+  });
+
   if (navigator.platform.startsWith("Mac")) {
     document.getElementById("runShortcutHint").textContent = "⌘+Enter";
   }
@@ -173,6 +205,24 @@ export function initPipelineLab() {
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !isEditing && !labPanel.hidden && !runPipelineBtn.disabled) {
       event.preventDefault();
       runPipelineBtn.click();
+    }
+  });
+
+  // Support Ctrl+V pasting static images directly from clipboard
+  document.addEventListener("paste", (event) => {
+    if (labPanel.hidden) return;
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          const namedFile = new File([file], file.name || "clipboard-image.png", { type: file.type });
+          handleUploadedFile(namedFile);
+          break;
+        }
+      }
     }
   });
 
@@ -200,6 +250,10 @@ export function initPipelineLab() {
   function handleUploadedFile(file) {
     state.sourceMode = "upload";
     state.uploadedFile = file;
+    // Automatically prefer pure YOLO on real uploaded photos to avoid OpenCV background false positives
+    if (state.yoloAvailable && !state.userOverrodeMode) {
+      detectorModeSelect.value = "yolo";
+    }
     currentSourceLabel.textContent = file.name;
     sourcePreviewImg.hidden = true;
     sourceResolution.textContent = "";
@@ -228,6 +282,9 @@ export function initPipelineLab() {
         state.sourceMode = "scene";
         state.activeSceneId = cell.dataset.sceneId;
         state.uploadedFile = null;
+        if (!state.userOverrodeMode) {
+          detectorModeSelect.value = state.yoloAvailable ? "hybrid" : "opencv";
+        }
         specimenGrid.querySelectorAll(".specimen-cell").forEach((c) =>
           c.setAttribute("aria-pressed", String(c === cell))
         );
@@ -271,7 +328,7 @@ export function initPipelineLab() {
     state.lastResult = data;
     engineStatusText.textContent = data.engine_mode.replace(/\s*\([^)]*\)/g, "");
     engineStatusPill.title = data.engine_mode;
-    latencyPill.textContent = `${data.timing.total_ms.toFixed(1)} ms · ${data.timing.fps.toFixed(1)} FPS`;
+    latencyPill.textContent = `${data.timing.total_ms.toFixed(1)} ms`;
     sourcePreviewImg.src = data.stages[0].image_url;
     if (!sourcePreviewImg.isConnected) sourcePreview.prepend(sourcePreviewImg);
     sourcePreviewImg.hidden = false;
@@ -303,7 +360,7 @@ export function initPipelineLab() {
 
     renderSelectedStagePlate();
     renderHistogramSvg(histogramSvg, data.histograms);
-    renderDetections(data.detections, detectionList, true);
+    renderDetections(data.detections, detectionList);
     detectedCountBadge.textContent = `${data.detections.length} biển báo`;
   }
 
@@ -337,6 +394,7 @@ export function initPipelineLab() {
   syncSliderLabels();
 
   return {
+    setYoloAvailable,
     readParams,
     runPipeline,
     renderSpecimens,

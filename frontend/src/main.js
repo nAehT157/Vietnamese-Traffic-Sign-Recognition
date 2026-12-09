@@ -1,10 +1,9 @@
 /**
- * Frontend Application Entrypoint (ES Module).
+ * Frontend Application Entrypoint (ES Module — Static Image Traffic Sign Recognition).
  * Connects UI components and feature modules to Backend RESTful API v1.
  */
 
 import { initOpticalCurtain } from "./components/opticalCurtain.js";
-import { initLiveStream } from "./features/liveStream.js";
 import { initModelManager } from "./features/modelManager.js";
 import { initPipelineLab } from "./features/pipelineLab.js";
 import { renderAnalyticsAndCatalog } from "./features/qcvnCatalog.js";
@@ -14,15 +13,18 @@ async function bootstrapApp() {
   initOpticalCurtain();
 
   const lab = initPipelineLab();
-  const stream = initLiveStream({ getParams: () => lab.readParams() });
-  const modelMgr = initModelManager({ onModelUpdated: () => lab.runPipeline() });
+  const modelMgr = initModelManager({
+    onModelUpdated: (yoloLoaded) => {
+      lab.setYoloAvailable(Boolean(yoloLoaded));
+      lab.runPipeline();
+    },
+  });
 
-  // Top-level navigation tabs
+  // Top-level navigation tabs (Static Image Lab & Analytics/QCVN)
   const navTabs = [...document.querySelectorAll(".nav-tab")];
   const labRouteStrip = document.getElementById("labRouteStrip");
   const viewPanels = {
     lab: document.getElementById("view-lab"),
-    camera: document.getElementById("view-camera"),
     analytics: document.getElementById("view-analytics"),
   };
 
@@ -34,12 +36,9 @@ async function bootstrapApp() {
         tab.tabIndex = tab === btn ? 0 : -1;
       });
       Object.entries(viewPanels).forEach(([key, panel]) => {
-        panel.hidden = key !== target;
+        if (panel) panel.hidden = key !== target;
       });
-      labRouteStrip.hidden = target !== "lab";
-      if (target !== "camera") {
-        stream.stopStream();
-      }
+      if (labRouteStrip) labRouteStrip.hidden = target !== "lab";
     });
 
     btn.addEventListener("keydown", (event) => {
@@ -58,21 +57,21 @@ async function bootstrapApp() {
 
   try {
     const boot = window.__VN_TSR_BOOTSTRAP__ || (await fetchBootstrap());
+    lab.setYoloAvailable(Boolean(boot.yolo_loaded));
     lab.renderSpecimens(boot.sample_cards || []);
-    modelMgr.syncInitialStatus(boot.yolo_loaded, boot.yolo_path);
+    modelMgr.syncInitialStatus(boot.yolo_loaded, boot.yolo_path, boot.yolo_num_classes);
     renderAnalyticsAndCatalog(boot);
 
     if (boot.initial_result) {
       lab.applyPipelineResult(boot.initial_result);
-      if (boot.initial_result.stages && boot.initial_result.stages[4]) {
-        stream.setPreviewImage(boot.initial_result.stages[4].image_url);
-      }
     } else {
       await lab.runPipeline();
     }
   } catch (err) {
-    document.getElementById("stageRationaleText").textContent =
-      `Không kết nối được tới RESTful API Backend: ${err.message}`;
+    const rationale = document.getElementById("stageRationaleText");
+    if (rationale) {
+      rationale.textContent = `Không kết nối được tới RESTful API Backend: ${err.message}`;
+    }
   }
 }
 
