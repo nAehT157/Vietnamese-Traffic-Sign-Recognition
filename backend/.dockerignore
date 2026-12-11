@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 models/*.pt
+!models/best.pt
+!models/best_cls257.pt

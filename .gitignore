@@ -229,6 +229,7 @@ __marimo__/
 /*.pt
 /backend/models/*.pt
 !/backend/models/best.pt
+!/backend/models/best_cls257.pt
 
 # Local coding/design tool state
 /.agents/
