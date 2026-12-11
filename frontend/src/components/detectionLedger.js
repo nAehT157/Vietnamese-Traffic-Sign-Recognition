@@ -48,6 +48,7 @@ export function renderDetections(detections, container) {
     row.className = "detection-row";
     if (container.id) row.setAttribute("name", `${container.id}-selection`);
     row.dataset.resultKey = `${det.code}:${index}`;
+    row.dataset.detIndex = String(index);
     row.open = openResultKey ? row.dataset.resultKey === openResultKey : index === 0;
     row.innerHTML = `
       <summary class="det-summary">

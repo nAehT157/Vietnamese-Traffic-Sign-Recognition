@@ -224,6 +224,7 @@
                   <p>Chọn ảnh hoặc cảnh mẫu QCVN, sau đó bấm <strong>Thực thi</strong>.</p>
                 </div>
                 <img id="detectResultImage" alt="Ảnh kết quả nhận dạng S4" hidden>
+                <div class="detect-box-overlay" id="detectBoxOverlay" aria-hidden="true" hidden></div>
                 <div class="viewer-loading" id="detectLoading" hidden>
                   <span class="spinner" aria-hidden="true"></span>
                   Đang nhận diện biển báo…
@@ -438,6 +439,7 @@
                 <div class="curtain-before-wrap" id="curtainBeforeWrap">
                   <img id="curtainBeforeImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'/%3E" alt="Ảnh đầu vào S0" draggable="false">
                 </div>
+                <div class="detect-box-overlay" id="pipelineBoxOverlay" aria-hidden="true" hidden></div>
                 <div class="curtain-divider" id="curtainDivider" role="slider" tabindex="0" aria-label="Thanh kéo rèm so sánh ảnh trước và sau" aria-valuemin="5" aria-valuemax="95" aria-valuenow="50">
                   <span class="curtain-handle" aria-hidden="true">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

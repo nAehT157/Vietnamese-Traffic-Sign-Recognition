@@ -4,6 +4,7 @@
  */
 
 import { renderHistogramSvg } from "../components/histogramChart.js";
+import { createDetectionOverlay } from "../components/boxOverlay.js";
 import { initOpticalCurtain } from "../components/opticalCurtain.js";
 import {
   getState,
@@ -73,6 +74,12 @@ export function initPipelinePage() {
   const sideAfter = $("sideAfterImg");
 
   initOpticalCurtain();
+  const pipelineOverlay = createDetectionOverlay({
+    frame: $("curtainStage"),
+    image: $("curtainAfterImg"),
+    overlay: $("pipelineBoxOverlay"),
+    list: null,
+  });
 
   let lastSsimResult = null;
   let ssimValueCache = "";
@@ -202,6 +209,7 @@ export function initPipelinePage() {
       if (techTitle) techTitle.textContent = "S0–S4 · Chưa có dữ liệu";
       if (techBody) techBody.textContent = "Chạy nhận diện trước để xem chuỗi xử lý ảnh.";
       if (degradationBanner) degradationBanner.hidden = true;
+      pipelineOverlay.clear();
       return;
     }
 
@@ -212,6 +220,11 @@ export function initPipelinePage() {
     if (afterImg) afterImg.src = active.image_url;
     if (sideBefore) sideBefore.src = s0.image_url;
     if (sideAfter) sideAfter.src = active.image_url;
+    if (index === 4) {
+      pipelineOverlay.sync(result.detections || [], result.resolution);
+    } else {
+      pipelineOverlay.clear();
+    }
 
     if (rightBadge) rightBadge.textContent = `${active.step_code} · ${active.name}`;
     if (stageTitle) stageTitle.textContent = `${active.step_code} · ${active.name}`;

@@ -3,6 +3,7 @@
  */
 
 import { initCameraCapture } from "../components/cameraCapture.js";
+import { createDetectionOverlay } from "../components/boxOverlay.js";
 import { escapeHtml, renderDetections } from "../components/detectionLedger.js";
 import { showToast } from "../components/toast.js";
 import {
@@ -53,6 +54,14 @@ export function initDetectPage() {
   const detectionList = $("detectDetectionList");
   const downloadBtn = $("detectDownloadBtn");
   const pipelineLink = $("detectToPipelineLink");
+  const viewerFrame = $("detectViewerFrame");
+  const boxOverlay = $("detectBoxOverlay");
+  const detectionOverlay = createDetectionOverlay({
+    frame: viewerFrame,
+    image: resultImage,
+    overlay: boxOverlay,
+    list: detectionList,
+  });
 
   let lastSamples = null;
   let lastResultRef = null;
@@ -166,6 +175,7 @@ export function initDetectPage() {
       if (ledgerCount) ledgerCount.textContent = "0 biển báo";
       if (downloadBtn) downloadBtn.disabled = true;
       if (detectionList) renderDetections([], detectionList);
+      detectionOverlay.clear();
       return;
     }
 
@@ -193,6 +203,7 @@ export function initDetectPage() {
     if (countBadge) countBadge.textContent = `${detections.length} biển báo`;
     if (ledgerCount) ledgerCount.textContent = `${detections.length} biển báo`;
     if (downloadBtn) downloadBtn.disabled = !s4?.image_url;
+    detectionOverlay.sync(detections, result.resolution);
   }
 
   function renderStatus(state) {

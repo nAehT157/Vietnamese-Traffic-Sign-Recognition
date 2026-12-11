@@ -775,6 +775,67 @@ input[type="range"]::-moz-range-thumb {
   object-fit: contain;
 }
 
+/* Vàng hover overlay cho box S4 (detect + pipeline bench) */
+.detect-box-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.detect-box {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.detect-box:focus-visible {
+  outline: none;
+}
+
+.detect-box.is-active {
+  z-index: 5;
+  box-shadow:
+    0 0 0 2px #ffd600,
+    0 0 16px rgba(255, 214, 0, 0.95),
+    0 0 0 9999px rgba(4, 14, 11, 0.46);
+}
+
+.detect-box-label {
+  display: none;
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 5px);
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: #ffd600;
+  color: #141414;
+  font: 700 11px/1.2 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.detect-box.is-active .detect-box-label {
+  display: block;
+}
+
+.detection-row.is-linked > .det-summary {
+  background: rgba(255, 214, 0, 0.14);
+  box-shadow: inset 3px 0 0 #ffd600;
+}
+
+.detection-row.is-linked > .det-summary .signal-tag {
+  background: #ffd600;
+  color: #141414;
+  border-color: #ffd600;
+}
+
 .viewer-empty {
   display: flex;
   flex-direction: column;
