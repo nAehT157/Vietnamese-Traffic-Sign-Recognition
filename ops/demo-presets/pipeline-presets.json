@@ -2,7 +2,7 @@
   "presets": [
     {
       "id": "standard_yolo_preprocess",
-      "name": "Chuẩn tiền xử lý đồ án (preprocessing_yolo.py)",
+      "name": "Chuẩn tiền xử lý đồ án (Bilateral + LAB-CLAHE)",
       "params": {
         "enable_bilateral": true,
         "bilateral_d": 5,

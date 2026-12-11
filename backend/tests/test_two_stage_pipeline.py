@@ -237,12 +237,26 @@ def test_data_preparation_helpers() -> None:
     print("  [OK] Sinh mẫu Domain Randomization & ảnh cận cảnh (Close-up Crop) hoạt động chuẩn.")
 
 
+def test_side_by_side_red_blue_not_p130() -> None:
+    """Two separate blue and red objects (e.g. raincoats) must NOT pass P.130 red-ring gate."""
+    from app.services.vision_engine import TrafficSignVisionEngine
+
+    raincoats = np.full((120, 120, 3), (175, 178, 180), dtype=np.uint8)
+    # Blue raincoat on the left, red raincoat on the right (blue is OUTSIDE the red contour)
+    cv2.ellipse(raincoats, (32, 68), (22, 30), 0, 0, 360, (195, 90, 20), -1)
+    cv2.ellipse(raincoats, (88, 56), (24, 28), 0, 0, 360, (45, 40, 215), -1)
+    assert TrafficSignVisionEngine._red_ring_closed(raincoats, allow_colored_center=True) is False
+    assert TrafficSignVisionEngine._color_is_hopeless(raincoats, {"code": "P.130", "category": "prohibitory"}) is True
+    print("  [OK] Áo mưa xanh/đỏ đứng cạnh nhau bị loại khỏi P.130 (không qua cổng viền đỏ).")
+
+
 def main() -> None:
     print("== Kiểm thử kiến trúc 2 giai đoạn (YOLO 4 siêu nhóm + CNN) ==")
     test_supergroup_mapping()
     test_cnn_cosine_checkpoint_and_supergroup_prior()
     test_two_stage_engine_and_api_integration()
     test_data_preparation_helpers()
+    test_side_by_side_red_blue_not_p130()
     print("[PASS] Toàn bộ kiểm thử 2 giai đoạn đều đạt!")
 
 

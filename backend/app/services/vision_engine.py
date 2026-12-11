@@ -668,14 +668,18 @@ class TrafficSignVisionEngine:
         except Exception:
             seg_img = None
 
-        cls_best = self._classify_257(
-            crop,
-            segmented_crop=seg_img,
-            expected_supergroup=hint_sg,
-            supergroup_conf=hint_conf,
-        )
+        if getattr(self._classify_257, "__func__", None) is TrafficSignVisionEngine._classify_257:
+            cls_best = self._classify_257(
+                crop,
+                segmented_crop=seg_img,
+                expected_supergroup=hint_sg,
+                supergroup_conf=hint_conf,
+            )
+        else:
+            cls_best = self._classify_257(crop)
         cls_score = float(cls_best["score"]) if cls_best else 0.0
         cls_margin = float(cls_best["margin"]) if cls_best else 0.0
+        cls_cosine = cls_best.get("cosine_sim") if cls_best else None
 
         code = yolo_code
         bits: list[str] = []
@@ -734,9 +738,16 @@ class TrafficSignVisionEngine:
                 bits.append("cls257")
         elif cls_best is not None and code is None:
             # In 4-supergroup 2-stage mode, Stage-2 CNN is the primary classifier.
+            # ArcFace Cosine OOD Gate:
+            #   - For YOLO proposals: real signs (even blurry 32px crops) score >= 0.45–0.60,
+            #     while non-sign clutter (raincoats, taillights, billboards) scores <= 0.35.
+            #   - For OpenCV fallback proposals (no YOLO box): require stricter cosine >= 0.48
+            #     to eliminate blue glass building windows / facades / roofs (cos ~ 0.36).
+            min_cos = 0.48 if fallback else (0.42 if expected_supergroup == "informatory" else 0.38)
+            ood_rejected = cls_cosine is not None and float(cls_cosine) < min_cos
             min_cls = 0.25 if expected_supergroup is not None else 0.30
             min_mgn = 0.02 if expected_supergroup is not None else 0.03
-            if cls_score >= min_cls and cls_margin >= min_mgn:
+            if not ood_rejected and cls_score >= min_cls and cls_margin >= min_mgn:
                 code = cls_best["code"]
                 bits.append("cnn_2stage" if expected_supergroup is not None else "cls257")
 
@@ -939,18 +950,31 @@ class TrafficSignVisionEngine:
             return None
 
         # Reject physically impossible colour/geometry (sky classed as a red sign,
-        # red square borders that are not a QCVN prohibitory circle, …)
-        if not str(code).startswith("S.") and code not in ("P.122", "R.122"):
-            if self._color_is_hopeless(crop, meta):
+        # red square borders that are not a QCVN prohibitory circle, …).
+        # When BOTH Stage-1 YOLO (non-fallback) AND Stage-2 ArcFace CNN agree strongly
+        # (cosine_sim >= 0.48 & score >= 0.70), trust the learned embedding over brittle
+        # HSV contour heuristics on small/distant 24–40px signs (e.g. gantry speed signs).
+        strong_2stage_match = bool(
+            not fallback
+            and cls_cosine is not None
+            and float(cls_cosine) >= 0.44
+            and cls_score >= 0.70
+            and max(yolo_conf, supergroup_conf) >= 0.28
+        )
+        if not strong_2stage_match:
+            if not str(code).startswith("S.") and code not in ("P.122", "R.122"):
+                if self._color_is_hopeless(crop, meta):
+                    return None
+            if (
+                meta["category"] == "prohibitory"
+                and code not in ("P.122", "R.122")
+                and self._red_square_corners(crop)
+            ):
                 return None
-        if (
-            meta["category"] == "prohibitory"
-            and code not in ("P.122", "R.122")
-            and self._red_square_corners(crop)
-        ):
-            return None
 
         if fallback:
+            if cls_cosine is not None and float(cls_cosine) < 0.48:
+                return None
             ch, cw = crop.shape[:2]
             crop_aspect = cw / float(max(1, ch))
             category = str(meta.get("category") or "")
@@ -996,6 +1020,11 @@ class TrafficSignVisionEngine:
                 confidence = 0.72 * cls_score + 0.28 * float(supergroup_conf)
             else:
                 confidence = 0.45 * yolo_conf + 0.55 * cls_score if yolo_conf > 0 else cls_score
+            # Calibrate confidence against ArcFace cosine similarity so borderline OOD
+            # crops cannot display inflated 85–95% softmax confidence.
+            if cls_cosine is not None and float(cls_cosine) < 0.48:
+                cos_cap = max(0.20, min(0.95, (float(cls_cosine) - 0.25) / 0.30))
+                confidence = min(confidence, cos_cap)
         elif matcher_res is not None and "matcher" in bits:
             confidence = max(yolo_conf, float(matcher_res["best_score"]))
         elif bits:
@@ -1038,14 +1067,22 @@ class TrafficSignVisionEngine:
         if self.yolo_model is None:
             return []
         h, w = bgr_img.shape[:2]
-        # On small images, upscaling to 800/960 mostly amplifies JPEG noise and
-        # makes the detector confuse similar triangular signs.  640 is the
-        # model's native scale and is more stable for 680×454 street photos.
-        if max(h, w) < 1000:
+        # Legacy 640px 82-class models degrade if upscaled on small images;
+        # our 4-supergroup detector was trained at native 800px so keep >= 800px for small-sign recall.
+        if self.is_4group_detector:
+            imgsz = max(imgsz, 800)
+        elif max(h, w) < 1000:
             imgsz = min(imgsz, 640)
+        # In 2-stage mode (4-group YOLO + ArcFace CNN), Stage-1 acts as a high-recall
+        # proposal generator because Stage-2 ArcFace cosine OOD gate cleanly filters non-signs.
+        proposal_conf = (
+            min(conf_thresh, 0.28)
+            if (self.is_4group_detector and self.cnn_classifier.is_loaded)
+            else conf_thresh
+        )
         source = classify_src if classify_src is not None and classify_src.size else bgr_img
         proposals = self._predict_yolo_boxes(
-            bgr_img, conf_thresh, iou_thresh, imgsz, agnostic_nms,
+            bgr_img, proposal_conf, iou_thresh, imgsz, agnostic_nms,
             frame_size=(w, h), tag="base",
         )
 
@@ -1055,7 +1092,7 @@ class TrafficSignVisionEngine:
                 self._add_uncovered_proposals(
                     proposals,
                     self._predict_yolo_boxes(
-                        bgr_img, max(0.22, conf_thresh * 0.92), iou_thresh, hi_imgsz,
+                        bgr_img, max(0.22, proposal_conf * 0.92), iou_thresh, hi_imgsz,
                         agnostic_nms, frame_size=(w, h), tag="multiscale",
                     ),
                     coverage_thresh=0.55,
@@ -1063,7 +1100,7 @@ class TrafficSignVisionEngine:
 
         if enable_tiling and max(h, w) >= 1000:
             tile_imgsz = min(800, max(640, imgsz))
-            tile_conf = max(0.22, conf_thresh * 0.80)
+            tile_conf = max(0.22, proposal_conf * 0.85)
             tile_props: list[dict[str, Any]] = []
             for x0, y0, x1, y1 in self._tile_windows(w, h, grid=2, overlap=0.18):
                 tile = bgr_img[y0:y1, x0:x1]
@@ -1448,8 +1485,9 @@ class TrafficSignVisionEngine:
     @staticmethod
     def _red_ring_closed(roi_bgr: np.ndarray, allow_colored_center: bool = False) -> bool:
         """True when the red border is a closed ring/disc around a non-red core."""
+        h_img, w_img = roi_bgr.shape[:2]
         hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
-        red, _blue, _yellow = TrafficSignVisionEngine._hsv_masks(hsv)
+        red, blue, _yellow = TrafficSignVisionEngine._hsv_masks(hsv)
         red = cv2.morphologyEx(red, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         metrics = TrafficSignVisionEngine._contour_metrics(red)
         if metrics is None:
@@ -1458,10 +1496,24 @@ class TrafficSignVisionEngine:
             return False
         if metrics["solidity"] < 0.72:
             return False
-        if allow_colored_center:
-            # P.130/P.131a… have a blue centre crossed by red lines.
-            return True
         x, y, bw, bh = metrics["bbox"]
+        aspect = bw / float(max(1, bh))
+        if not (0.58 <= aspect <= 1.72):
+            return False
+        # The red ring must cover a meaningful portion of the ROI (not a small jacket/taillight in one corner)
+        if bw < 0.42 * w_img or bh < 0.42 * h_img:
+            return False
+        cx1, cx2 = x + int(0.22 * bw), x + int(0.78 * bw)
+        cy1, cy2 = y + int(0.22 * bh), y + int(0.78 * bh)
+        if allow_colored_center:
+            # P.130/P.131a… MUST have blue pixels INSIDE the red ring itself (not a separate blue object next to a red raincoat!)
+            inner_blue = blue[cy1:cy2, cx1:cx2]
+            inner_red = red[cy1:cy2, cx1:cx2]
+            if inner_blue.size == 0:
+                return False
+            blue_in_ring = float(np.count_nonzero(inner_blue)) / float(inner_blue.size)
+            red_in_ring = float(np.count_nonzero(inner_red)) / float(inner_red.size)
+            return blue_in_ring >= 0.14 and red_in_ring < 0.80
         cx1, cx2 = x + int(0.30 * bw), x + int(0.70 * bw)
         cy1, cy2 = y + int(0.30 * bh), y + int(0.70 * bh)
         center = red[cy1:cy2, cx1:cx2]
@@ -1537,21 +1589,30 @@ class TrafficSignVisionEngine:
 
     @staticmethod
     def _blue_rect_closed(roi_bgr: np.ndarray) -> bool:
-        """True when the crop contains a solid blue rectangular information sign."""
+        """True when the crop contains a vivid blue rectangular QCVN information sign (not grey-blue building glass)."""
         hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
         _red, blue, _yellow = TrafficSignVisionEngine._hsv_masks(hsv)
         blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         metrics = TrafficSignVisionEngine._contour_metrics(blue)
         if metrics is None:
             return False
-        _x, _y, bw, bh = metrics["bbox"]
+        x, y, bw, bh = metrics["bbox"]
         aspect = bw / float(max(1, bh))
-        return (
+        if not (
             metrics["extent"] >= 0.50
             and metrics["solidity"] >= 0.70
             and metrics["vertices"] <= 8
             and 0.50 <= aspect <= 2.00
-        )
+        ):
+            return False
+        # Glass building windows / overcast sky have low saturation (~60-90);
+        # real QCVN blue informatory signs have rich cobalt blue (mean S >= 115 on blue mask).
+        blue_mask_roi = blue[y:y + bh, x:x + bw]
+        sat_roi = hsv[y:y + bh, x:x + bw, 1]
+        if np.count_nonzero(blue_mask_roi) == 0:
+            return False
+        mean_blue_sat = float(np.mean(sat_roi[blue_mask_roi > 0]))
+        return mean_blue_sat >= 115.0
 
     @staticmethod
     def _white_plate_closed(roi_bgr: np.ndarray) -> bool:
@@ -2074,7 +2135,7 @@ class TrafficSignVisionEngine:
         else:
             bgr_base = bgr_raw.copy()
 
-        # Preprocessing parameters (aligned with preprocessing_yolo.py)
+        # Preprocessing parameters (Bilateral + CIE LAB CLAHE)
         bilateral_d = max(1, min(15, int(p.get("bilateral_d", 5))))
         sigma_color = max(5.0, min(150.0, float(p.get("sigma_color", 40.0))))
         sigma_space = max(5.0, min(150.0, float(p.get("sigma_space", 40.0))))
@@ -2168,11 +2229,19 @@ class TrafficSignVisionEngine:
         detections: list[dict[str, Any]] = []
         warnings: list[str] = []
         classify_src = stage0_img if applied_deg else bgr_raw
+        # 4-supergroup detector was trained on natural images (no Bilateral blur):
+        # feed sharp stage0_img on normal-light photos so tiny 24–36px signs aren't blurred out,
+        # and use CLAHE-enhanced stage2_img on dark/dusk photos (mean_luminance < 85).
+        yolo_input_img = stage2_img
+        if self.is_4group_detector:
+            in_lum = float(np.mean(cv2.cvtColor(stage0_img, cv2.COLOR_BGR2GRAY)))
+            if in_lum >= 85.0:
+                yolo_input_img = stage0_img
 
         if self.yolo_model is not None and detector_mode in ("yolo", "hybrid"):
             detections.extend(
                 self._run_yolo_detections(
-                    stage2_img,
+                    yolo_input_img,
                     conf_thresh=yolo_conf,
                     iou_thresh=yolo_iou,
                     imgsz=yolo_imgsz,

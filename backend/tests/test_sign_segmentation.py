@@ -14,8 +14,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.sign_normalizer import normalize_sign
-from app.services.sign_segmentation import enhance_sign, locate_sign, warp_sign
+from app.services.sign_segmentation import enhance_sign, locate_sign, segment_and_enhance, warp_sign
 from app.services.sample_scenes import render_sign_template
 
 
@@ -91,14 +90,14 @@ def test_warp_and_enhance() -> None:
     print("  [OK] warp 224×224 + 4 mức làm nét giữ nguyên kích thước/kiểu")
 
 
-def test_normalize_sign() -> None:
+def test_segment_and_enhance() -> None:
     scene, box = make_scene("P.125", bright=0.9)
     x1, y1, x2, y2 = box
-    out = normalize_sign(scene[y1:y2, x1:x2])
+    out = segment_and_enhance(scene[y1:y2, x1:x2], strength="light")
     assert out["image"].shape == (224, 224, 3)
     assert out["found"] is True
     assert out["shape"] in ("circle", "octagon", "other")
-    print(f"  [OK] normalize_sign shape={out['shape']} method={out['method']}")
+    print(f"  [OK] segment_and_enhance shape={out['shape']} method={out['method']}")
 
 
 def run_all() -> None:
@@ -106,7 +105,7 @@ def run_all() -> None:
     test_locate_signs()
     test_jittered_prior()
     test_warp_and_enhance()
-    test_normalize_sign()
+    test_segment_and_enhance()
     print("[SUMMARY] Tất cả kiểm thử phân vùng/làm nét đều đạt.")
 
 

@@ -1,15 +1,21 @@
 {
-  "model_name": "yolov8s.pt",
-  "epochs": 100,
+  "stage": "stage1_4supergroup_detector",
+  "model_name": "yolo11s.pt",
+  "num_classes": 4,
+  "supergroups": [
+    "prohibitory",
+    "warning",
+    "mandatory",
+    "informatory"
+  ],
+  "epochs": 79,
   "imgsz": 800,
-  "batch": 4,
-  "workers": 2,
+  "batch": 16,
   "fliplr": 0.0,
   "erasing": 0.0,
   "cos_lr": true,
-  "resumed_from": null,
-  "precision": 0.9606,
-  "recall": 0.9785,
-  "map50": 0.9912,
-  "map50_95": 0.7784
+  "precision": 0.8848,
+  "recall": 0.9093,
+  "map50": 0.9306,
+  "map50_95": 0.6808
 }

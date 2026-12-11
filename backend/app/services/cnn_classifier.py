@@ -349,6 +349,16 @@ class TrafficSignCNNClassifier:
             probs = F.softmax(logits, dim=1).cpu().numpy()
             cos_np = cosines.cpu().numpy()
 
+        if len(views) == 2:
+            raw_best_cos = float(np.max(cos_np[0]))
+            seg_best_cos = float(np.max(cos_np[1]))
+            # Only blend the segmented/warped crop when it does not degrade raw cosine;
+            # never let segmentation rescue a raw OOD clutter crop (raw_best_cos < 0.36).
+            if raw_best_cos < 0.36 or seg_best_cos < raw_best_cos - 0.04:
+                return probs[0], cos_np[0]
+            if raw_best_cos < seg_best_cos - 0.08:
+                return probs[1], cos_np[1]
+
         w = np.array(weights, dtype=np.float32)
         w = w / float(np.sum(w))
         avg_probs = np.sum(probs * w[:, None], axis=0)

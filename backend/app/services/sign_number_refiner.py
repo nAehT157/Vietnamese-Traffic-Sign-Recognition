@@ -90,24 +90,28 @@ def refine_number_sign(roi_bgr: np.ndarray, code: str) -> dict | None:
     circle = np.zeros((hh, ww), np.uint8)
     cv2.circle(circle, (ww // 2, hh // 2), int(0.48 * min(hh, ww)), 255, -1)
     masked = cv2.bitwise_and(black, circle)
-    m_count, _m_labels, m_stats, _m_centroids = cv2.connectedComponentsWithStats(masked)
-    border = 3
+    m_count, _m_labels, m_stats, m_centroids = cv2.connectedComponentsWithStats(masked)
+    margin_y = max(6, int(0.14 * hh))
+    margin_x = max(6, int(0.14 * ww))
     top = bottom = left = right = 0
     for i in range(1, m_count):
         area = int(m_stats[i, cv2.CC_STAT_AREA])
         if area < 0.02 * black_total:
             continue
-        x = int(m_stats[i, cv2.CC_STAT_LEFT])
-        y = int(m_stats[i, cv2.CC_STAT_TOP])
+        bx = int(m_stats[i, cv2.CC_STAT_LEFT])
+        by = int(m_stats[i, cv2.CC_STAT_TOP])
         bw = int(m_stats[i, cv2.CC_STAT_WIDTH])
         bh = int(m_stats[i, cv2.CC_STAT_HEIGHT])
-        if y <= border and bw >= 1.1 * bh:
+        mcx, mcy = m_centroids[i]
+        cx_rel = mcx / float(max(1, ww))
+        cy_rel = mcy / float(max(1, hh))
+        if by <= margin_y and 0.30 <= cx_rel <= 0.70 and bw >= 1.1 * bh and bh <= 0.26 * hh:
             top += 1
-        elif y + bh >= hh - border and bw >= 1.1 * bh:
+        elif by + bh >= hh - margin_y and 0.30 <= cx_rel <= 0.70 and bw >= 1.1 * bh and bh <= 0.26 * hh:
             bottom += 1
-        elif x <= border and bh >= 1.1 * bw:
+        elif bx <= min(5, margin_x) and 0.30 <= cy_rel <= 0.70 and bh >= 1.1 * bw and bw <= 0.26 * ww and bh <= 0.36 * hh:
             left += 1
-        elif x + bw >= ww - border and bh >= 1.1 * bw:
+        elif bx + bw >= ww - min(5, margin_x) and 0.30 <= cy_rel <= 0.70 and bh >= 1.1 * bw and bw <= 0.26 * ww and bh <= 0.36 * hh:
             right += 1
 
     # P.117: 2 tam giác đen đối xứng trên/dưới là đặc trưng không thể nhầm với chữ "t"/"m".
@@ -119,25 +123,46 @@ def refine_number_sign(roi_bgr: np.ndarray, code: str) -> dict | None:
 
     # Ưu tiên chữ "t" của P.115 trước tam giác trái/phải của P.118: crop hơi rộng
     # có thể dính viền biển bên cạnh và bị nhầm thành tam giác P.118.
-    max_h = max(int(stats[i, cv2.CC_STAT_HEIGHT]) for i in range(1, count))
-    for i in range(1, count):
-        bw = int(stats[i, cv2.CC_STAT_WIDTH])
-        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
-        area = int(stats[i, cv2.CC_STAT_AREA])
-        x, y = int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP])
-        cx, cy = centroids[i]
-        if bh < 0.12 * hh or bh > 0.55 * max_h:
-            continue
-        if not (0.62 * ww <= cx <= 0.92 * ww) or not (0.10 * hh <= cy <= 0.55 * hh):
-            continue
-        if x + bw >= ww - 1:  # dính mép phải: viền biển bên cạnh, không phải 't'
-            continue
-        if area < 0.02 * black_total:
-            continue
-        if bw / float(max(1, bh)) <= 0.85:
+    # Lưu ý: nếu đã thấy tam giác trên/dưới ở trục giữa thì không ép đổi sang P.115.
+    if top == 0 and bottom == 0:
+        # Chỉ tính max_h trên các ký tự thực sự bên trong (không dính sát mép trái/phải)
+        inner_heights = [
+            int(stats[i, cv2.CC_STAT_HEIGHT])
+            for i in range(1, count)
+            if int(stats[i, cv2.CC_STAT_AREA]) >= 0.02 * black_total
+            and int(stats[i, cv2.CC_STAT_LEFT]) > 1
+            and int(stats[i, cv2.CC_STAT_LEFT]) + int(stats[i, cv2.CC_STAT_WIDTH]) < ww - 1
+        ]
+        max_h = max(inner_heights) if inner_heights else max(int(stats[i, cv2.CC_STAT_HEIGHT]) for i in range(1, count))
+        for i in range(1, count):
+            bw = int(stats[i, cv2.CC_STAT_WIDTH])
+            bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            x, y = int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP])
+            cx, cy = centroids[i]
+            if x + bw >= ww - 2 or x <= 1:  # dính mép: viền biển bên cạnh, không phải 't'
+                continue
+            if area < 0.02 * black_total:
+                continue
+            if bh < 0.12 * hh or bh > 0.78 * max_h:
+                continue
+            if not (0.56 * ww <= cx <= 0.92 * ww) or not (0.10 * hh <= cy <= 0.60 * hh):
+                continue
+            aspect = bw / float(max(1, bh))
+            # Chữ "t" trong "10t" (nhỏ phía trên) có bh <= 0.55*max_h;
+            # chữ "t" trong "3t" / "5t" có thể cao tới ~0.75*max_h nhưng rất hẹp (aspect <= 0.48)
+            # và KHÔNG bao giờ có lỗ trắng khép kín như chữ số "0" ở biển tốc độ P.127.
+            max_aspect = 0.85 if bh <= 0.55 * max_h else 0.48
+            if aspect > max_aspect:
+                continue
+            comp_mask = (_labels == i).astype(np.uint8) * 255
+            _, hier = cv2.findContours(comp_mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+            has_hole = bool(hier is not None and np.any(hier[0][:, 3] >= 0))
+            if has_hole:
+                continue
             if code != "P.115":
-                return {"code": "P.115", "reason": "có chữ 't' nhỏ ở góc trên-phải"}
-            return {"code": "P.115", "reason": "xác nhận chữ 't' nhỏ ở góc trên-phải", "confirmed": True}
+                return {"code": "P.115", "reason": "có chữ 't' (hẹp, không lỗ) bên phải chữ số"}
+            return {"code": "P.115", "reason": "xác nhận chữ 't' bên phải chữ số", "confirmed": True}
 
     # P.118: đúng 1 tam giác trái + 1 phải, không có tam giác trên/dưới.
     if left >= 1 and right >= 1 and top == 0 and bottom == 0:

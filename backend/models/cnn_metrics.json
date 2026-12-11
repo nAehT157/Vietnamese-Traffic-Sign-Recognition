@@ -1,0 +1,15 @@
+{
+  "stage": "stage2_cnn_classifier",
+  "arch": "convnext_tiny",
+  "num_classes": 257,
+  "img_size": 224,
+  "embedding_dim": 512,
+  "arcface_margin": 0.2,
+  "fliplr": 0.0,
+  "epochs": 35,
+  "checkpoint": "/kaggle/working/exports/best_cnn.pt",
+  "val_top1": 0.9935,
+  "val_top5": 0.9965,
+  "real_val_samples": 1047,
+  "real_val_top1": 0.9895
+}
