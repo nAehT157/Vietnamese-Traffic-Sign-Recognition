@@ -29,7 +29,7 @@ import numpy as np
 import yaml
 from ultralytics import YOLO
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / "backend"))
 
 from app.domain.sign_registry import resolve_class  # noqa: E402

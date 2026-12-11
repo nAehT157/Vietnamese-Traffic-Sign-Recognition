@@ -28,7 +28,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 EVAL_DIR = PROJECT / "dataset" / "real_eval"
 IMAGES_DIR = EVAL_DIR / "images"
 LABELS_DIR = EVAL_DIR / "labels"

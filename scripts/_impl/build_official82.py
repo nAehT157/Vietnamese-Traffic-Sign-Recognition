@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 SPLIT_DIR = PROJECT / "preprocessing_output" / "split_dataset"
 SOURCE = PROJECT / "dataset" / "external_train" / "dataset"
 OUT = PROJECT / "preprocessing_output" / "official82"

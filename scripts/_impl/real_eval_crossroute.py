@@ -27,7 +27,7 @@ from pathlib import Path
 import yaml
 from ultralytics import YOLO
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 N82 = yaml.safe_load((PROJECT / "preprocessing_output" / "data_82.yaml").read_text(encoding="utf-8"))["names"]
 N52 = yaml.safe_load((PROJECT / "preprocessing_output" / "data_kaggle_external.yaml").read_text(encoding="utf-8"))["names"]
 

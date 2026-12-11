@@ -21,12 +21,12 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT))
 sys.path.insert(0, str(PROJECT / "backend"))
 
 from app.services.vision_engine import TrafficSignVisionEngine  # noqa: E402
-from scripts.real_eval_common import (  # noqa: E402
+from scripts._impl.real_eval_common import (  # noqa: E402
     EVAL_DIR,
     IMAGES_DIR,
     LABELS_DIR,

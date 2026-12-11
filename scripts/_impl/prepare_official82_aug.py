@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import yaml
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 ROOT = PROJECT / "preprocessing_output" / "official82"
 RARE_THRESH = 200
 PHASH_THRESH = 5

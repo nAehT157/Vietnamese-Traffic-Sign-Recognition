@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 import requests
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 META_DIR = PROJECT / "dataset" / "qcvn_meta"
 SVG_DIR = PROJECT / "dataset" / "qcvn_svg"
 ASSET_DIR = PROJECT / "backend" / "app" / "assets" / "qcvn"
@@ -161,8 +161,15 @@ img{{width:120px;height:120px;object-fit:contain;}}
             "file": out.name,
         }
 
-    INDEX_JSON.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[INFO] Đã ghi {len(index)} icon vào {ASSET_DIR}")
+    existing: dict[str, dict] = {}
+    if INDEX_JSON.exists():
+        try:
+            existing = json.loads(INDEX_JSON.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+    existing.update(index)
+    INDEX_JSON.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[INFO] Đã ghi {len(index)} icon vào {ASSET_DIR} (index giữ {len(existing)} mã)")
     if blank:
         print(f"[WARN] {len(blank)} icon trống: {blank[:20]}")
     print(f"[INFO] index: {INDEX_JSON}")
