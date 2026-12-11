@@ -5,8 +5,10 @@ aligned with Vietnamese Traffic Signs Dataset (Kaggle: maitam/vietnamese-traffic
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 SIGN_CATEGORIES: dict[str, dict[str, str]] = {
@@ -262,6 +264,75 @@ def _norm(text: str) -> str:
     return s
 
 
+# ---------------------------------------------------------------------------
+# Complete QCVN 41:2019 template library (257 codes).  This is the single
+# source of truth for the second-stage 257-class classifier and for every raw
+# QCVN code emitted by that classifier (P.104, I.408, W.246c, …).
+# ---------------------------------------------------------------------------
+_QCVN_INDEX_PATH = Path(__file__).resolve().parents[1] / "assets" / "qcvn" / "index.json"
+
+
+def _load_qcvn_index() -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(_QCVN_INDEX_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+QCVN_INDEX: dict[str, dict[str, Any]] = _load_qcvn_index()
+
+# Codes that exist in QCVN 41:2019 but are not part of the 257-template
+# library.  They are used by the 82-class detector labels, so metadata is
+# supplied here instead of leaving the class unresolved.
+_SUPPLEMENTAL_QCVN_META: dict[str, dict[str, Any]] = {
+    "W.239a": {"name": "Chiều cao tĩnh không thực tế", "category": "warning", "geometry": "triangle"},
+    "W.239b": {"name": "Chiều cao tĩnh không thực tế", "category": "warning", "geometry": "triangle"},
+    "I.426": {"name": "Bệnh viện", "category": "informatory", "geometry": "square"},
+    "I.434a": {"name": "Bến xe buýt", "category": "informatory", "geometry": "square"},
+    "R.301i": {"name": "Hướng đi phải theo", "category": "mandatory", "geometry": "circle"},
+    "P.123c": {"name": "Cấm rẽ trái và phải", "category": "prohibitory", "geometry": "circle"},
+}
+
+_DEFAULT_CATEGORY_ACTION: dict[str, str] = {
+    "prohibitory": "Biển báo cấm: không được thực hiện hành vi ghi trên biển.",
+    "warning": "Biển cảnh báo: giảm tốc độ, quan sát và phòng ngừa nguy hiểm phía trước.",
+    "mandatory": "Biển hiệu lệnh: bắt buộc thực hiện theo chỉ dẫn của biển.",
+    "informatory": "Biển chỉ dẫn: cung cấp thông tin định hướng, vị trí hoặc tiện ích trên tuyến.",
+}
+
+
+def _qcvn_geometry(code: str, category: str) -> str:
+    if code in ("P.122", "R.122"):
+        return "octagon"
+    if category == "warning":
+        return "triangle"
+    if category in ("prohibitory", "mandatory"):
+        return "circle"
+    return "square"
+
+
+def _qcvn_record(code: str, meta: dict[str, Any]) -> dict[str, Any]:
+    category = str(meta.get("category") or "informatory")
+    if category == "auxiliary":
+        # The UI only knows the four main groups.  Auxiliary plates are shown
+        # as informational metadata instead of raising a KeyError later.
+        category = "informatory"
+    if category not in _DEFAULT_CATEGORY_ACTION:
+        category = "informatory"
+    name_vi = str(meta.get("name") or code)
+    return {
+        "code": code,
+        "template_code": code,
+        "name_vi": name_vi,
+        "name_en": f"QCVN {code}",
+        "category": category,
+        "geometry": _qcvn_geometry(code, category),
+        "action_vi": _DEFAULT_CATEGORY_ACTION[category],
+        "visual_cue": SIGN_CATEGORIES[category]["shape_vi"],
+    }
+
+
 # Exact 1-to-1 QCVN 41:2019 catalog for all 52 classes in maitam/vietnamese-traffic-signs v8 (best.pt).
 # Each entry maps the exact dataset label -> accurate QCVN code, category, guidance, and optional template_code.
 _DATASET_52_DEFINITIONS: list[dict[str, Any]] = [
@@ -336,6 +407,121 @@ for _entry in _DATASET_52_DEFINITIONS:
     if _entry["label"].endswith("*"):
         YOLO_LABEL_LOOKUP[_norm(_entry["label"].rstrip("*"))] = _record
 
+# Complete mapping of the remaining 82-class detector labels (best.pt).
+# `setdefault` keeps the curated 52-class definitions above authoritative.
+_BEST82_EXTRA_ROWS: list[tuple[str, str, str, str, str]] = [
+    ("Đi về bên phải", "R.301h", "mandatory", "circle", "Keep Right"),
+    ("Giới hạn tốc độ 40km/h", "P.127-40", "prohibitory", "circle", "Speed Limit 40"),
+    ("Cấm xe tải và buýt", "P.107", "prohibitory", "circle", "No Buses and Trucks"),
+    ("Cảnh báo giới hạn chiều cao", "W.239b", "warning", "triangle", "Height Restriction Ahead"),
+    ("Cảnh báo nguy hiểm", "W.233", "warning", "triangle", "Other Danger Ahead"),
+    ("Giảm tốc độ", "W.245a", "warning", "triangle", "Slow Down"),
+    ("Nhiều chỗ ngoặc liên tiếp", "W.202b", "warning", "triangle", "Series of Curves"),
+    ("Cảnh báo chướng ngại vật phía trước", "W.246a", "warning", "triangle", "Obstacle Ahead"),
+    ("Giới hạn tốc độ 60km/h", "P.127-60", "prohibitory", "circle", "Speed Limit 60"),
+    ("Cấm mô tô xe máy", "P.104", "prohibitory", "circle", "No Motorcycles"),
+    ("Biển phân làn", "R.415a", "mandatory", "square", "Lane Assignment"),
+    ("Biển Cấm Hạn chế chiều cao", "P.117", "prohibitory", "circle", "Height Limit"),
+    ("Cấm còi", "P.128", "prohibitory", "circle", "No Honking"),
+    ("Cấm quay đầu và rẽ trái", "P.124c", "prohibitory", "circle", "No U-Turn and Left Turn"),
+    ("Cấm quay đầu và rẽ phải", "P.124d", "prohibitory", "circle", "No U-Turn and Right Turn"),
+    ("Giao nhau với đèn giao thông", "W.209", "warning", "triangle", "Traffic Signals Ahead"),
+    ("Cấm dừng, đỗ xe", "P.130", "prohibitory", "circle", "No Stopping and Parking"),
+    ("Cua gấp trái", "W.201a", "warning", "triangle", "Dangerous Left Curve"),
+    ("Cua gấp phải", "W.201b", "warning", "triangle", "Dangerous Right Curve"),
+    ("Giao nhau cùng cấp", "W.205a", "warning", "triangle", "Crossroads Ahead"),
+    ("Cấm xe máy rẻ phải", "P.123b", "prohibitory", "circle", "No Motorcycle Right Turn"),
+    ("Giao nhau với đường ưu tiên", "W.208", "warning", "triangle", "Priority Road Junction"),
+    ("Đường dành cho người đi bộ", "R.305", "mandatory", "circle", "Pedestrian Path"),
+    ("Đường hẹp bên trái", "W.203b", "warning", "triangle", "Road Narrows on Left"),
+    ("Đường hẹp bên phải", "W.203c", "warning", "triangle", "Road Narrows on Right"),
+    ("Đường hẹp hai bên", "W.203a", "warning", "triangle", "Road Narrows Both Sides"),
+    ("Đoạn đường có gờ giảm tốc", "W.221b", "warning", "triangle", "Speed Bump Ahead"),
+    ("Giới hạn tốc độ 50km/h", "P.127-50", "prohibitory", "circle", "Speed Limit 50"),
+    ("Giới hạn tốc độ 70km/h", "P.127-70", "prohibitory", "circle", "Speed Limit 70"),
+    ("Giới hạn tốc độ 80km/h", "P.127-80", "prohibitory", "circle", "Speed Limit 80"),
+    ("Cấm ô tô quay đầu", "P.124b", "prohibitory", "circle", "No Car U-Turn"),
+    ("Cấm xe buýt", "P.107a", "prohibitory", "circle", "No Buses"),
+    ("Cấm vượt", "P.125", "prohibitory", "circle", "No Overtaking"),
+    ("Cảnh báo Khu vực có trẻ em", "W.225", "warning", "triangle", "Children Ahead"),
+    ("Cảnh báo Người đi bộ cắt ngang", "W.224", "warning", "triangle", "Pedestrian Crossing Ahead"),
+    ("Hết tất cả các lệnh cấm", "DP.135", "prohibitory", "circle", "End of All Prohibitions"),
+    ("Đi về bên trái", "R.301i", "mandatory", "circle", "Keep Left"),
+    ("Công trường đang thi công", "W.227", "warning", "triangle", "Roadworks Ahead"),
+    ("Rẽ trái", "R.301e", "mandatory", "circle", "Turn Left Only"),
+    ("Rẽ phải", "R.301d", "mandatory", "circle", "Turn Right Only"),
+    ("Đèn xanh", "W.209", "warning", "triangle", "Green Traffic Light"),
+    ("Đèn đỏ", "W.209", "warning", "triangle", "Red Traffic Light"),
+    ("Đi theo vòng xuyến", "R.303", "mandatory", "circle", "Roundabout"),
+    ("Giới hạn tốc độ 10km/h", "P.127-10", "prohibitory", "circle", "Speed Limit 10"),
+    ("Giới hạn tốc độ 100km/h", "P.127-100", "prohibitory", "circle", "Speed Limit 100"),
+    ("Giới hạn tốc độ 110km/h", "P.127-110", "prohibitory", "circle", "Speed Limit 110"),
+    ("Giới hạn tốc độ 120km/h", "P.127-120", "prohibitory", "circle", "Speed Limit 120"),
+    ("Giới hạn tốc độ 20km/h", "P.127-20", "prohibitory", "circle", "Speed Limit 20"),
+    ("Giới hạn tốc độ 30km/h", "P.127-30", "prohibitory", "circle", "Speed Limit 30"),
+    ("Giới hạn tốc độ 90km/h", "P.127-90", "prohibitory", "circle", "Speed Limit 90"),
+    ("Nơi quay đầu xe", "I.409", "informatory", "square", "U-Turn Area"),
+    ("Cấm đỗ xe vào ngày lẽ", "P.131b", "prohibitory", "circle", "No Parking on Odd Days"),
+    ("Cấm đỗ xe vào ngày chẵn", "P.131c", "prohibitory", "circle", "No Parking on Even Days"),
+    ("Chỗ đỗ xe", "I.408", "informatory", "square", "Parking Area"),
+    ("Bệnh Viện", "I.426", "informatory", "square", "Hospital"),
+    ("Cấm ô tô quay đầu và rẽ trái", "P.124e", "prohibitory", "circle", "No Car U-Turn and Left Turn"),
+    ("Đoạn đường hay xảy ra tai nạn", "W.244", "warning", "triangle", "Accident Prone Section"),
+    ("Đường đôi", "W.235", "warning", "triangle", "Dual Carriageway"),
+    ("Cấm ô tô rẻ trái", "P.103c", "prohibitory", "circle", "No Car Left Turn"),
+    ("lên dốc nguy hiểm", "W.220", "warning", "triangle", "Steep Hill Upwards"),
+    ("Cầu hẹp", "W.212", "warning", "triangle", "Narrow Bridge"),
+    ("đường không bằng phẳng", "W.221a", "warning", "triangle", "Uneven Road"),
+    ("hết giới hạn tốc độ 50km/h", "DP.134", "prohibitory", "circle", "End Speed Limit 50"),
+    ("Khu dân cư", "R.420", "mandatory", "square", "Built-up Area"),
+    ("Khu ít dân cư", "R.421", "mandatory", "square", "End Built-up Area"),
+    ("Đường trơn", "W.222a", "warning", "triangle", "Slippery Road"),
+]
+
+for _label, _code, _category, _geometry, _name_en in _BEST82_EXTRA_ROWS:
+    _key = _norm(_label)
+    if _key in YOLO_LABEL_LOOKUP:
+        continue
+    YOLO_LABEL_LOOKUP[_key] = {
+        "code": _code,
+        "template_code": _code,
+        "name_vi": _label,
+        "name_en": _name_en,
+        "category": _category,
+        "geometry": _geometry,
+        "action_vi": _DEFAULT_CATEGORY_ACTION[_category],
+        "visual_cue": SIGN_CATEGORIES[_category]["shape_vi"],
+    }
+
+# Explicit speed-limit catalog: every P.127-XX value used by the 82-class
+# detector and the 257-class classifier must resolve by code and by the common
+# Vietnamese label variants ("Giới hạn tốc độ 100km/h", "... (100km/h)", ...).
+SPEED_LIMIT_VALUES: tuple[int, ...] = (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120)
+SPEED_LIMIT_CODES: frozenset[str] = frozenset(f"P.127-{v}" for v in SPEED_LIMIT_VALUES)
+for _value in SPEED_LIMIT_VALUES:
+    _speed_code = f"P.127-{_value}"
+    _speed_rec = {
+        "code": _speed_code,
+        "template_code": _speed_code,
+        "name_vi": f"Tốc độ tối đa cho phép ({_value} km/h)",
+        "name_en": f"Maximum Speed Limit {_value} km/h",
+        "category": "prohibitory",
+        "geometry": "circle",
+        "action_vi": (
+            f"Cấm các xe cơ giới chạy vượt quá tốc độ tối đa {_value}\u00a0km/h "
+            "trên đoạn đường này."
+        ),
+        "visual_cue": "Tròn nền trắng viền đỏ dày, chữ số tốc độ màu đen ở trung tâm",
+    }
+    for _alias in (
+        _speed_code,
+        f"Giới hạn tốc độ {_value}km/h",
+        f"Giới hạn tốc độ {_value} km/h",
+        f"Giới hạn tốc độ ({_value}km/h)",
+        f"Giới hạn tốc độ ({_value} km/h)",
+    ):
+        YOLO_LABEL_LOOKUP.setdefault(_norm(_alias), _speed_rec)
+
 # Also index exact QCVN codes & exact Vietnamese/English names from the 18-sign catalog
 for _sign in TRAFFIC_SIGNS:
     _rec = {
@@ -351,6 +537,21 @@ for _sign in TRAFFIC_SIGNS:
     YOLO_LABEL_LOOKUP.setdefault(_norm(_sign["code"]), _rec)
     YOLO_LABEL_LOOKUP.setdefault(_norm(_sign["name_vi"]), _rec)
     YOLO_LABEL_LOOKUP.setdefault(_norm(_sign["name_en"]), _rec)
+
+# Index every code in the 257-template QCVN library.  The second-stage
+# classifier returns raw codes (P.104, I.408, W.246c, …) so this lookup is what
+# guarantees that no prediction falls back to a synthetic CLS-xx label.
+for _code, _meta in QCVN_INDEX.items():
+    _rec = _qcvn_record(str(_code), _meta)
+    YOLO_LABEL_LOOKUP.setdefault(_norm(str(_code)), _rec)
+    _name = str(_meta.get("name") or "")
+    if _name:
+        YOLO_LABEL_LOOKUP.setdefault(_norm(_name), _rec)
+
+for _code, _meta in _SUPPLEMENTAL_QCVN_META.items():
+    _rec = _qcvn_record(_code, _meta)
+    YOLO_LABEL_LOOKUP.setdefault(_norm(_code), _rec)
+    YOLO_LABEL_LOOKUP.setdefault(_norm(str(_meta["name"])), _rec)
 
 # Exact aliases for COCO stop sign (never triggers on "Cấm dừng và đỗ xe")
 for _stop_alias in ("stop sign", "dừng lại", "dừng lại (stop)"):

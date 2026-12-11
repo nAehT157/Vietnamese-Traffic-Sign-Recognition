@@ -69,6 +69,9 @@ def health():
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_model_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
+        "classifier_loaded": eng.cls_model is not None,
+        "classifier_model_path": eng.cls_model_path,
+        "classifier_num_classes": eng.get_classifier_num_classes(),
     })
 
 
@@ -123,6 +126,9 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
+        "classifier_loaded": eng.cls_model is not None,
+        "classifier_path": eng.cls_model_path,
+        "classifier_num_classes": eng.get_classifier_num_classes(),
         "available_models": eng.list_available_models(),
         "trained_metrics": trained_metrics,
         "initial_result": initial_result,
@@ -183,5 +189,8 @@ def load_or_upload_model():
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
+        "classifier_loaded": eng.cls_model is not None,
+        "classifier_path": eng.cls_model_path,
+        "classifier_num_classes": eng.get_classifier_num_classes(),
         "available_models": eng.list_available_models(),
     }), (200 if ok else 400)
