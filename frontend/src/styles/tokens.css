@@ -1,64 +1,87 @@
-/* Design Tokens — Expressway Gantry & Optical Proofing Bench */
+/* ==========================================================================
+   VN-TSR · Design Tokens
+   Original light identity: deep emerald chrome, warm paper background,
+   thin-bordered white cards and crisp Vietnamese typography.
+   ========================================================================== */
 
 :root {
-  /* Expressway Gantry Chrome */
-  --gantry-bg: #0b3b2e;
-  --gantry-bg-deep: #072920;
-  --gantry-surface: #114c3c;
-  --gantry-border: #256b57;
-  --gantry-fg: #f0fdf7;
-  --gantry-fg-muted: #bce5d6;
-  --gantry-reflective: #ffffff;
+  color-scheme: light;
 
-  /* Optical Light-Table Surfaces */
-  --bench-bg: #f2f5f3;
-  --panel-bg: #ffffff;
-  --panel-subtle: #e8eeeb;
-  --panel-hover: #f6f8f7;
-  --selection-surface: #e0efe8;
-  --well-bg: #141917;
-  --well-border: #2a3430;
-  --well-fg: #eef5f2;
-  --well-fg-muted: #b8ccc4;
+  /* Typography */
+  --font-sans: "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
 
-  /* Ink & Borders (All contrast ratios >= 4.5:1 on paired surfaces) */
-  --ink-primary: #101a17;
-  --ink-secondary: #354741;
-  --ink-tertiary: #465a53;
-  --border-hairline: #cad5d0;
-  --border-strong: #92a69d;
+  /* Brand / surfaces */
+  --brand: #0f3d32;
+  --brand-deep: #0a2c24;
+  --brand-mid: #145746;
+  --brand-hover: #175e4c;
+  --brand-soft: #e7f1ed;
+  --brand-tint: #f1f7f4;
+  --brand-border: #cfe2da;
+  --brand-ink: #0b3a2e;
 
-  /* Action & Quarantined QCVN 41:2019 Signal Colors */
-  --action-primary: #0b3b2e;
-  --action-hover: #125442;
-  --signal-red: #c81e1e;
-  --signal-red-tint: #fef2f2;
-  --signal-red-border: #f5bcbc;
-  --signal-blue: #0050a8;
-  --signal-blue-tint: #eff6ff;
-  --signal-blue-border: #b9d5f8;
-  --signal-amber: #92400e;
-  --signal-amber-tint: #fffbeb;
-  --signal-amber-border: #f5d487;
-  --signal-emerald-tint: #ecfdf5;
+  --bg-app: #f4f7f6;
+  --surface: #ffffff;
+  --surface-muted: #f8faf9;
+  --surface-subtle: #f2f7f4;
+  --surface-strong: #e8f0ec;
+  --surface-hover: #f6faf8;
+  --border: #dce6e2;
+  --border-strong: #c6d7d0;
 
-  /* Typography Scale (>= 1.25x clear step, minimum 12px) */
-  --font-sans: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+  --ink: #10241e;
+  --ink-secondary: #40564e;
+  --ink-muted: #6a7e76;
+  --ink-faint: #93a49e;
 
-  --text-xs: 0.75rem;      /* 12px */
-  --text-sm: 0.875rem;     /* 14px */
-  --text-base: 0.9375rem;  /* 15px */
-  --text-md: 1rem;         /* 16px - h3 */
-  --text-lg: 1.1875rem;    /* 19px - h2 */
-  --text-xl: 1.5625rem;    /* 25px - h1 (1.31x over h2) */
+  /* QCVN signal colors */
+  --red: #c81e1e;
+  --red-soft: #fef2f2;
+  --red-border: #f3bcbc;
+  --amber: #9a5b06;
+  --amber-soft: #fffbeb;
+  --amber-border: #f0d391;
+  --blue: #0050a8;
+  --blue-soft: #eff6ff;
+  --blue-border: #b9d5f8;
+  --teal: #0f766e;
+  --teal-soft: #f0fdfa;
+  --teal-border: #99e5d8;
 
-  /* Radii & Motion */
-  --radius-sm: 6px;
+  /* Optical bench */
+  --well-bg: #0c1b17;
+  --well-panel: #14251f;
+  --well-border: #29443a;
+  --well-text: #edf6f2;
+  --well-muted: #a8c1b8;
+
+  /* Elevation */
+  --shadow-xs: 0 1px 2px rgba(15, 61, 50, 0.04);
+  --shadow-card: 0 1px 2px rgba(15, 61, 50, 0.04), 0 12px 30px -24px rgba(15, 61, 50, 0.26);
+  --shadow-pop: 0 18px 46px -18px rgba(15, 61, 50, 0.26);
+
+  /* Shape & motion */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 12px;
-  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
-  --control-height: 2.75rem;
-  --desktop-min-width: 75rem;
-  --workspace-max-width: 100rem;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Layout */
+  --header-height: 56px;
+  --content-max: 1600px;
+  --detect-left: 280px;
+  --detect-right: 350px;
+  --pipeline-left: 300px;
+  --control-height: 38px;
 }

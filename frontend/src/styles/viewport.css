@@ -1,0 +1,1686 @@
+/* ==========================================================================
+   VN-TSR · Viewport-fit workspace
+   Desktop >= 1200px keeps the whole workbench inside one viewport.
+   Smaller screens fall back to a normal document flow.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Shared compact image stages
+   -------------------------------------------------------------------------- */
+
+.image-stage,
+.dashcam-stage,
+.viewer-frame,
+.pipeline-bench-well .curtain-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+  background: #0c1915;
+  border-radius: 10px;
+}
+
+.dashcam-stage img,
+.dashcam-stage canvas,
+.dashcam-stage video,
+.viewer-frame img,
+.pipeline-source-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+/* --------------------------------------------------------------------------
+   Detect · compact source cards, one-line toolbar, full-height ledger
+   -------------------------------------------------------------------------- */
+
+.detect-workbench {
+  display: grid;
+  grid-template-columns: var(--detect-left) minmax(0, 1fr) var(--detect-right);
+  gap: 12px;
+  align-items: stretch;
+}
+
+.detect-source-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.detect-source-column .card-head {
+  padding: 11px 14px;
+}
+
+.detect-source-column .card-body {
+  padding: 10px 12px 12px;
+}
+
+.detect-source-column .upload-stage {
+  height: 135px;
+  min-height: 0;
+  max-height: 135px;
+  aspect-ratio: auto;
+}
+
+.detect-source-column .upload-stage img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.detect-source-column .upload-empty {
+  padding: 8px;
+}
+
+.detect-source-column .source-meta {
+  padding: 5px 0 0;
+  gap: 4px;
+}
+
+.detect-source-column .source-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detect-source-column .source-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.detect-source-column .source-buttons .btn {
+  min-height: 32px;
+  padding: 0 6px;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.detect-source-column .source-buttons .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.detect-source-column .field-hint {
+  margin-top: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detect-source-column > .card:last-child {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.detect-source-column > .card:last-child .card-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.sample-grid-compact {
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 7px;
+}
+
+.sample-grid-compact .sample-thumb-caption {
+  min-height: 34px;
+  padding: 4px 5px;
+}
+
+.detect-center-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.detect-control-card {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 8px;
+}
+
+.detect-control-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.detect-tool {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.detect-tool-mode {
+  flex: none;
+}
+
+.detect-mode-select {
+  width: 100px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 22px 0 8px;
+  font-size: 12px;
+}
+
+.detect-tool-conf {
+  flex: 1 1 90px;
+  max-width: 190px;
+}
+
+.detect-conf-label {
+  flex: none;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.detect-tool-conf input[type="range"] {
+  flex: 1;
+  width: auto;
+  min-width: 48px;
+  min-height: 0;
+  margin: 0;
+}
+
+.detect-conf-value {
+  flex: none;
+  min-width: 38px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.detect-run-btn,
+.detect-download-btn,
+.detect-pipeline-link {
+  flex: none;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.detect-run-btn svg,
+.detect-download-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.detect-result-column {
+  height: 100%;
+  min-height: 0;
+  position: static;
+}
+
+.ledger-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.ledger-card .card-head {
+  flex: none;
+  padding: 11px 14px;
+}
+
+.ledger-card .detection-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.result-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.result-card .card-head {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.result-card .card-kicker {
+  display: none;
+}
+
+.result-card .card-head h2 {
+  font-size: 15px;
+  line-height: 1.2;
+}
+
+.result-actions {
+  flex-wrap: nowrap;
+}
+
+.result-status-chip {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.result-card .chip {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.result-viewer {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px 10px 8px;
+}
+
+.result-viewer .viewer-caption {
+  flex: none;
+  height: 24px;
+  margin-bottom: 4px;
+}
+
+.result-viewer .viewer-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  aspect-ratio: auto;
+  border-radius: 10px;
+}
+
+.result-viewer .viewer-frame > img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.result-info-bar {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 12px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.result-info-bar > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   Pipeline · compact source rail, scrollable control card, 3-tier bench
+   -------------------------------------------------------------------------- */
+
+.pipeline-workbench {
+  display: grid;
+  grid-template-columns: var(--pipeline-left) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+.pipeline-source-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.pipeline-source-card {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 92px;
+  padding: 10px 12px;
+  gap: 10px;
+}
+
+.pipeline-source-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--well-border);
+  border-radius: 8px;
+  background: #0c1915;
+  overflow: hidden;
+}
+
+.pipeline-source-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pipeline-source-copy .card-kicker {
+  margin: 0;
+}
+
+.pipeline-source-title {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pipeline-source-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pipeline-source-actions .source-resolution {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.pipeline-source-actions .btn {
+  flex: none;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.pipeline-controls-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pipeline-controls-head {
+  flex: none;
+  padding: 10px 12px;
+  align-items: center;
+}
+
+.pipeline-controls-head .card-head h2 {
+  font-size: 15px;
+}
+
+.pipeline-controls-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 10px;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
+.pipeline-controls-scroll .control-group {
+  margin-bottom: 5px;
+}
+
+.pipeline-controls-scroll .control-label-row {
+  margin-bottom: 1px;
+}
+
+.pipeline-controls-scroll .field-hint {
+  margin: 6px 0 0;
+}
+
+.control-section-divider {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 9px 0 5px;
+  color: var(--brand-mid);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.control-section-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.pipeline-controls-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.pipeline-controls-actions .btn {
+  flex: 1 1 90px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.pipeline-controls-actions .dirty-hint {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 12px;
+}
+
+.pipeline-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.stage-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 8px;
+  height: 66px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.stage-tab {
+  height: 66px;
+  min-height: 66px;
+  padding: 6px 8px;
+  gap: 2px;
+}
+
+.stage-tab-top {
+  width: 100%;
+}
+
+.stage-tab-name {
+  font-size: 12px;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.analysis-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.analysis-card .stage-toolbar {
+  flex: none;
+  height: 38px;
+  padding: 0 12px;
+  flex-wrap: nowrap;
+}
+
+.analysis-card .stage-toolbar-copy span {
+  display: none;
+}
+
+.analysis-card .stage-toolbar-copy strong {
+  font-size: 13px;
+  margin: 0;
+}
+
+.analysis-card .seg-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.bench-well.pipeline-bench-well {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px 12px 8px;
+  background: var(--surface);
+}
+
+.bench-well .bench-caption {
+  flex: none;
+  height: 22px;
+  margin-bottom: 4px;
+}
+
+.bench-well .curtain-stage {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+.bench-well .side-by-side-stage {
+  flex: 1;
+  min-height: 0;
+  gap: 8px;
+}
+
+.bench-well .single-plate {
+  aspect-ratio: auto;
+  min-height: 0;
+  border-radius: 10px;
+  background: #0c1915;
+}
+
+.stage-tech {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 12px;
+  overflow: hidden;
+}
+
+.stage-tech-title {
+  flex: none;
+  margin: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stage-tech-body,
+.stage-tech .ssim-note {
+  display: none;
+}
+
+.stage-tech .degradation-note {
+  margin: 0;
+  padding: 2px 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.analysis-bottom {
+  display: grid;
+  flex: none;
+  grid-template-columns: 1.25fr 1fr;
+  align-items: stretch;
+  gap: 12px;
+  height: 185px;
+  min-height: 0;
+}
+
+.analysis-bottom > .card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.histogram-card .card-head {
+  flex: none;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 12px;
+  align-items: center;
+}
+
+.histogram-card .card-kicker {
+  display: none;
+}
+
+.histogram-card .card-head h2 {
+  font-size: 14px;
+}
+
+.histogram-card .card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 4px;
+  padding: 6px 10px 8px;
+}
+
+.histogram-card .histogram-legend {
+  flex: none;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.histogram-card .histogram-svg {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 4px;
+}
+
+.metrics-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.metrics-panel .metric-grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 6px;
+  min-height: 0;
+}
+
+.metrics-panel .metric-card {
+  min-height: 0;
+  padding: 7px 10px;
+  gap: 2px;
+}
+
+.metrics-panel .metric-label {
+  font-size: 12px;
+}
+
+.metrics-panel .metric-value {
+  font-size: 14px;
+}
+
+.metrics-panel .ssim-note {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   Experiment · controls first, canvas fills, fixed side rail
+   -------------------------------------------------------------------------- */
+
+.experiment-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.experiment-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.dashcam-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dashcam-top {
+  flex: none;
+  padding: 9px 12px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.dashcam-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.dashcam-title-row .card-kicker {
+  margin: 0;
+}
+
+.dashcam-title-row h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.dashcam-head-status {
+  flex: none;
+}
+
+.dashcam-head-status .status-chip {
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.dashcam-control-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dashcam-control-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dashcam-vehicle-toggle {
+  flex: none;
+}
+
+.dashcam-vehicle-toggle .seg-btn {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.dashcam-run-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.dashcam-run-actions .btn {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.dashcam-run-actions .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.dashcam-control-row-secondary {
+  justify-content: space-between;
+}
+
+.dashcam-condition-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.dashcam-condition-group .filter-chip {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.dashcam-secondary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.dashcam-secondary-actions .btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.dashcam-voice {
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.dashcam-stage {
+  flex: 1;
+  min-height: 260px;
+  aspect-ratio: auto;
+  margin: 8px 12px 6px;
+  padding: 0;
+  position: relative;
+}
+
+#dashcamCanvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.dashcam-status-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  color: var(--ink-muted);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.dashcam-status-bar #dashcamSourceHint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+.dashcam-status-bar #dashcamConditionHint {
+  flex: none;
+}
+
+.dashcam-log-card {
+  position: static;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  max-height: none;
+  overflow: hidden;
+}
+
+.dashcam-log-card .card-head {
+  flex: none;
+  padding: 10px 12px;
+}
+
+.dashcam-log-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.dashcam-log-item {
+  grid-template-columns: 38px minmax(0, 1fr) 38px;
+  gap: 7px;
+  align-items: center;
+  padding: 7px 10px;
+}
+
+.dashcam-log-item::before {
+  display: none;
+}
+
+.dashcam-log-roi {
+  display: block;
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-muted);
+}
+
+.dashcam-log-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.dashcam-log-title strong {
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.dashcam-log-time {
+  padding: 0;
+  font-size: 12px;
+}
+
+.dashcam-log-main .signal-tag {
+  padding: 1px 5px;
+  font-size: 12px;
+}
+
+.dashcam-log-meta {
+  font-size: 12px;
+}
+
+.dashcam-log-conf {
+  font-size: 12px;
+}
+
+.dashcam-log-empty {
+  margin: auto;
+  padding: 20px 14px;
+}
+
+.experiment-config-card {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  height: 235px;
+  min-height: 235px;
+  overflow: hidden;
+}
+
+.experiment-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  flex: none;
+  height: 34px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.experiment-tab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.experiment-tab.is-active {
+  color: var(--brand);
+  border-bottom-color: var(--brand);
+  background: var(--surface);
+}
+
+.experiment-tab-panels {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.experiment-tab-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
+.experiment-tab-panel[hidden] {
+  display: none !important;
+}
+
+.config-model-head,
+.config-metrics-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.config-model-head .chip,
+.config-metrics-head .chip {
+  min-height: 22px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.config-model-head .field-hint,
+.config-metrics-head .field-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.model-path-box.compact {
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+}
+
+.model-path-box.compact .model-file-icon {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.model-path-box.compact .model-path-label,
+.model-path-box.compact .model-classes-line {
+  font-size: 12px;
+}
+
+.model-path-box.compact .model-path-value {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-actions.compact {
+  gap: 6px;
+  margin-top: 0;
+}
+
+.model-actions.compact .btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.model-status-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.model-config-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.model-imgsz-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.model-imgsz-label .select-input {
+  width: 64px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 18px 0 6px;
+  font-size: 12px;
+}
+
+.model-nms-row {
+  min-height: 28px;
+  margin: 0;
+  font-size: 12px;
+  gap: 6px;
+}
+
+.subsection-title.compact {
+  margin: 0;
+}
+
+.subsection-title.compact h3 {
+  font-size: 12px;
+}
+
+.subsection-title.compact .field-hint {
+  font-size: 12px;
+}
+
+.model-list.compact {
+  gap: 3px;
+  flex: none;
+}
+
+.model-list.compact .model-item {
+  gap: 6px;
+  padding: 4px 6px;
+}
+
+.model-list.compact .model-item-tag {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.model-list.compact .model-item-copy strong,
+.model-list.compact .model-item-state {
+  font-size: 12px;
+}
+
+.model-list.compact .model-item-copy span {
+  display: none;
+}
+
+.inference-saved {
+  margin: 0;
+  font-size: 12px;
+}
+
+.config-metrics-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.config-metrics-scroll .data-table {
+  font-size: 12px;
+}
+
+.config-metrics-scroll .data-table th,
+.config-metrics-scroll .data-table td {
+  padding: 3px 5px;
+}
+
+.config-metrics-scroll .metric-note {
+  font-size: 12px;
+}
+
+.config-metrics-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+}
+
+.config-metrics-actions .btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* --------------------------------------------------------------------------
+   Desktop viewport fit
+   -------------------------------------------------------------------------- */
+
+@media (min-width: 1200px) {
+  html,
+  body {
+    height: 100%;
+  }
+
+  body {
+    overflow: hidden;
+  }
+
+  .app-header {
+    height: var(--header-height);
+  }
+
+  .header-inner {
+    height: var(--header-height);
+    min-height: var(--header-height);
+    padding: 0 16px;
+    gap: 12px;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+  }
+
+  .brand-mark svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .brand-name {
+    font-size: 17px;
+  }
+
+  .brand-sub {
+    font-size: 12px;
+  }
+
+  .nav-link {
+    min-height: 32px;
+    padding: 0 10px;
+  }
+
+  .header-badge {
+    min-height: 30px;
+    padding: 0 8px;
+  }
+
+  .app-main {
+    height: calc(100vh - var(--header-height));
+    padding: 12px 16px;
+    overflow: hidden;
+  }
+
+  .route-page {
+    height: 100%;
+    min-height: 0;
+  }
+
+  /* Detect */
+  .detect-workbench {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .detect-source-column {
+    height: 100%;
+  }
+
+  .detect-source-column > .card:first-child {
+    flex: none;
+  }
+
+  .detect-source-column > .card:last-child {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .detect-source-column .sample-grid-compact {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
+  }
+
+  .detect-center-column {
+    height: 100%;
+  }
+
+  .result-card {
+    min-height: 0;
+  }
+
+  .detect-result-column {
+    height: 100%;
+  }
+
+  /* Pipeline */
+  .pipeline-workbench {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .pipeline-source-column {
+    height: 100%;
+  }
+
+  .pipeline-main {
+    height: 100%;
+  }
+
+  .analysis-card {
+    min-height: 220px;
+  }
+
+  .metrics-panel {
+    height: 100%;
+  }
+
+  /* Experiment */
+  .experiment-workbench {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .experiment-side {
+    height: 100%;
+  }
+
+  .dashcam-card {
+    height: 100%;
+  }
+
+  .dashcam-stage {
+    min-height: 0;
+  }
+
+  .dashcam-log-card {
+    min-height: 0;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Below desktop: normal scrolling document
+   -------------------------------------------------------------------------- */
+
+@media (max-width: 1199px) {
+  .app-main {
+    height: auto;
+    overflow-y: auto;
+    padding: 12px 16px;
+  }
+
+  .header-inner {
+    min-height: var(--header-height);
+  }
+
+  .detect-control-card {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+  }
+
+  .detect-control-main {
+    flex-wrap: wrap;
+  }
+
+  .detect-tool-conf {
+    flex: 1 1 160px;
+    max-width: none;
+  }
+
+  .detect-source-column > .card:last-child {
+    flex: none;
+  }
+
+  .sample-grid-compact {
+    overflow: visible;
+  }
+
+  .detect-result-column {
+    height: auto;
+  }
+
+  .ledger-card {
+    height: auto;
+  }
+
+  .ledger-card .detection-list {
+    max-height: min(42rem, calc(100vh - 230px));
+  }
+
+  .pipeline-workbench {
+    height: auto;
+  }
+
+  .pipeline-source-column {
+    height: auto;
+  }
+
+  .pipeline-controls-card {
+    max-height: none;
+  }
+
+  .stage-tabs {
+    display: flex;
+    height: 66px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .stage-tab {
+    flex: 0 0 150px;
+  }
+
+  .analysis-card {
+    min-height: 360px;
+  }
+
+  .analysis-bottom {
+    height: auto;
+    grid-template-columns: 1.25fr 1fr;
+  }
+
+  .metrics-panel .metric-card {
+    min-height: 88px;
+  }
+
+  .experiment-workbench {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) 360px;
+  }
+
+  .experiment-side {
+    height: auto;
+  }
+
+  .dashcam-card {
+    height: auto;
+  }
+
+  .dashcam-stage {
+    min-height: 320px;
+  }
+
+  .dashcam-log-card {
+    min-height: 320px;
+    max-height: 520px;
+  }
+
+  .experiment-config-card {
+    height: 235px;
+    min-height: 235px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .detect-workbench,
+  .pipeline-workbench,
+  .experiment-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .detect-result-column {
+    position: static;
+    height: auto;
+  }
+
+  .experiment-side {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .dashcam-log-card {
+    height: 380px;
+    min-height: 380px;
+    max-height: 380px;
+  }
+
+  .experiment-config-card {
+    height: 380px;
+    min-height: 380px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .experiment-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .experiment-side {
+    display: flex;
+  }
+
+  .dashcam-log-card {
+    height: 360px;
+    max-height: 360px;
+  }
+
+  .experiment-config-card {
+    height: 360px;
+    min-height: 360px;
+  }
+}
+
+@media (max-width: 900px) {
+  .analysis-bottom {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+
+  .histogram-card {
+    min-height: 180px;
+  }
+
+  .metrics-panel {
+    height: auto;
+  }
+
+  .experiment-side {
+    display: flex;
+  }
+
+  .dashcam-log-card,
+  .experiment-config-card {
+    height: 300px;
+    min-height: 300px;
+    max-height: 300px;
+  }
+
+  .dashcam-run-actions {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .detect-control-main {
+    align-items: center;
+  }
+
+  .detect-tool-mode {
+    flex: 1 1 100px;
+  }
+
+  .detect-mode-select {
+    width: 100%;
+  }
+
+  .detect-download-btn .detect-action-label {
+    display: none;
+  }
+
+  .detect-download-btn {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .detect-pipeline-link {
+    margin-left: auto;
+  }
+
+  .dashcam-title-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .dashcam-head-status {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .dashcam-vehicle-toggle {
+    width: 100%;
+  }
+
+  .dashcam-vehicle-toggle .seg-btn {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .dashcam-secondary-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .dashcam-status-bar {
+    flex-wrap: nowrap;
+    gap: 10px;
+    padding: 0 12px;
+    white-space: nowrap;
+  }
+
+  .dashcam-status-bar #dashcamSourceHint,
+  .dashcam-status-bar #dashcamConditionHint {
+    display: none;
+  }
+
+  .dashcam-hud-bottom {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .hud-speed {
+    flex: none;
+  }
+
+  .hud-gps {
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .hud-gps-label {
+    display: none;
+  }
+
+  .hud-gps .mono {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dashcam-stage {
+    min-height: 0;
+  }
+}

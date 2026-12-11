@@ -1,0 +1,1002 @@
+/* ==========================================================================
+   VN-TSR · Workspace refinements
+   Compact detection controls, dashcam simulator and QCVN dialog.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Detect · compact horizontal control bar
+   -------------------------------------------------------------------------- */
+
+.detect-control-card {
+  padding: 14px 16px;
+}
+
+.detect-control-main {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.detect-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 0 1 220px;
+}
+
+.detect-field-label {
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+
+.detect-field .select-input {
+  width: 100%;
+  min-height: 38px;
+  height: 38px;
+  font-size: 13px;
+}
+
+.detect-field-conf {
+  flex: 1 1 220px;
+  min-width: 170px;
+  max-width: 280px;
+}
+
+.detect-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 19px;
+}
+
+.detect-conf-value {
+  flex: none;
+  min-width: 44px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.detect-field-conf input[type="range"] {
+  width: 100%;
+  min-height: 38px;
+}
+
+.detect-run-btn {
+  flex: none;
+  min-height: 38px;
+  padding: 0 14px;
+}
+
+.detect-control-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.detect-control-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.detect-control-foot .status-chip {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.detect-control-foot .run-note {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
+.detect-control-foot .detect-auto-hint {
+  margin-left: auto;
+  color: var(--brand-mid);
+}
+
+.detect-source-column .card-body {
+  padding: 14px;
+}
+
+.detect-source-column .source-buttons {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.detect-source-column .source-buttons .btn {
+  justify-content: center;
+}
+
+.detect-source-column .upload-stage {
+  min-height: 168px;
+}
+
+.detect-source-column .sample-thumb-caption {
+  min-height: 42px;
+}
+
+/* --------------------------------------------------------------------------
+   Dashcam simulator
+   -------------------------------------------------------------------------- */
+
+.dashcam-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.dashcam-card {
+  overflow: hidden;
+}
+
+.dashcam-card-head {
+  align-items: center;
+  gap: 12px;
+}
+
+.dashcam-head-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dashcam-head-status .status-chip {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.dashcam-stage {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #07110e;
+  overflow: hidden;
+}
+
+#dashcamCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.dashcam-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 16px;
+  color: #f4fffa;
+  pointer-events: none;
+}
+
+.dashcam-hud::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(2, 14, 10, 0.55), transparent 24%),
+    linear-gradient(0deg, rgba(2, 14, 10, 0.68), transparent 34%);
+  pointer-events: none;
+}
+
+.dashcam-hud-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dashcam-hud-top {
+  justify-content: space-between;
+}
+
+.hud-rec {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  background: rgba(3, 17, 12, 0.48);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.hud-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff4d4f;
+  box-shadow: 0 0 0 3px rgba(255, 77, 79, 0.22);
+  animation: hud-rec-blink 1.25s ease-in-out infinite;
+}
+
+@keyframes hud-rec-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.hud-vehicle,
+.hud-clock {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(244, 255, 250, 0.9);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.hud-clock {
+  font-weight: 500;
+}
+
+.dashcam-hud-bottom {
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.hud-speed {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(3, 17, 12, 0.55);
+}
+
+.hud-speed strong {
+  font-family: var(--font-mono);
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1;
+  color: #ffffff;
+}
+
+.hud-speed span {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(218, 244, 234, 0.8);
+}
+
+.hud-gps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(3, 17, 12, 0.46);
+  font-size: 12px;
+  color: rgba(224, 250, 240, 0.86);
+}
+
+.hud-gps-label {
+  color: #8fe3c6;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.hud-engine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(3, 17, 12, 0.46);
+  font-size: 12px;
+  color: rgba(224, 250, 240, 0.8);
+}
+
+.hud-engine-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7cf0b8;
+  box-shadow: 0 0 0 3px rgba(124, 240, 184, 0.16);
+}
+
+.dashcam-alert {
+  position: absolute;
+  left: 50%;
+  bottom: 78px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(580px, calc(100% - 32px));
+  padding: 10px 12px;
+  border: 1px solid rgba(181, 45, 45, 0.16);
+  border-left: 4px solid #d64545;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.97);
+  color: var(--ink);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  transform: translateX(-50%);
+  animation: dashcam-alert-in 180ms var(--ease);
+}
+
+@keyframes dashcam-alert-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.dashcam-alert-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #d64545;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.dashcam-alert-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dashcam-alert-kicker {
+  color: #a32b2b;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+
+.dashcam-alert-copy strong {
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.dashcam-alert-copy > span:last-child {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.dashcam-alert-conf {
+  margin-left: auto;
+  color: #b52d2d;
+  font-size: 15px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.dashcam-idle {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 36%, rgba(23, 94, 76, 0.34), rgba(4, 17, 13, 0.9));
+  color: #eaf8f2;
+  text-align: center;
+}
+
+.dashcam-idle-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid rgba(234, 248, 242, 0.28);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dashcam-idle-icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+.dashcam-idle strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.dashcam-idle p {
+  margin: 0;
+  color: rgba(234, 248, 242, 0.72);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dashcam-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.dashcam-control-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.dashcam-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dashcam-control-group .control-label {
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.dashcam-inline-hint {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dashcam-voice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dashcam-voice input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--brand);
+}
+
+.dashcam-run-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.dashcam-source-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dashcam-source-actions .field-hint {
+  margin-left: 4px;
+}
+
+.dashcam-condition-group {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dashcam-condition-group .filter-chip {
+  min-height: 32px;
+}
+
+.dashcam-condition-row {
+  align-items: center;
+}
+
+.dashcam-condition-row .field-hint {
+  margin-left: auto;
+}
+
+.dashcam-source-video {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dashcam-log-card {
+  position: sticky;
+  top: calc(var(--header-height) + 16px);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--header-height) - 32px);
+  overflow: hidden;
+}
+
+.dashcam-log-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dashcam-log-actions .chip {
+  min-height: 26px;
+}
+
+.dashcam-log-actions .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.dashcam-log-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 0;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
+.dashcam-log-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin: auto;
+  padding: 36px 18px;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+.dashcam-log-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--brand-mid);
+  background: var(--brand-tint);
+}
+
+.dashcam-log-empty-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.dashcam-log-empty strong {
+  color: var(--ink-secondary);
+  font-size: 14px;
+}
+
+.dashcam-log-empty span:last-child {
+  max-width: 230px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dashcam-log-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) 44px;
+  gap: 8px;
+  align-items: start;
+  flex: 0 0 auto;
+  padding: 10px 14px 10px 26px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dashcam-log-item::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 15px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brand-mid);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+
+.dashcam-log-item:last-child {
+  border-bottom: none;
+}
+
+.dashcam-log-time {
+  padding-top: 1px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.dashcam-log-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dashcam-log-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.dashcam-log-title strong {
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.dashcam-log-main .signal-tag {
+  font-size: 12px;
+}
+
+.dashcam-log-meta {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dashcam-log-conf {
+  justify-self: end;
+  color: var(--brand-mid);
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.dashcam-log-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+/* --------------------------------------------------------------------------
+   Experiment · bottom cards
+   -------------------------------------------------------------------------- */
+
+.experiment-bottom-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.experiment-bottom-grid .models-grid {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+}
+
+.experiment-bottom-grid .model-admin,
+.experiment-bottom-grid .inference-config {
+  padding: 16px;
+}
+
+.metrics-card .table-note {
+  margin: 0;
+  padding: 0 18px 12px;
+}
+
+.qcvn-lookup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.qcvn-lookup-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.qcvn-lookup-row strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.qcvn-lookup-row .field-hint {
+  font-size: 12px;
+}
+
+/* --------------------------------------------------------------------------
+   QCVN modal catalog
+   -------------------------------------------------------------------------- */
+
+.qcvn-dialog {
+  width: min(1200px, calc(100vw - 32px));
+  max-width: none;
+  max-height: 90vh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 24px 80px rgba(5, 25, 20, 0.42);
+  overflow: hidden;
+}
+
+.qcvn-dialog::backdrop {
+  background: rgba(5, 25, 20, 0.56);
+  backdrop-filter: blur(2px);
+}
+
+.qcvn-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(90vh - 2px);
+}
+
+.qcvn-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.qcvn-dialog-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.qcvn-dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qcvn-dialog-toolbar {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.qcvn-dialog-toolbar .catalog-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qcvn-dialog-toolbar .search-box {
+  flex: 1 1 320px;
+}
+
+.qcvn-dialog-toolbar .catalog-toolbar-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.qcvn-dialog-body {
+  overflow-y: auto;
+  padding: 16px 20px 20px;
+}
+
+.qcvn-dialog .catalog-grid {
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+}
+
+.qcvn-dialog .empty-state {
+  padding: 40px 20px;
+}
+
+/* --------------------------------------------------------------------------
+   Responsive
+   -------------------------------------------------------------------------- */
+
+@media (max-width: 1280px) {
+  .experiment-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1240px) {
+  .dashcam-workbench {
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .dashcam-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .dashcam-log-card {
+    position: static;
+    max-height: none;
+  }
+
+  .dashcam-log-list {
+    max-height: 360px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .detect-field,
+  .detect-field-conf {
+    flex: 1 1 190px;
+    max-width: none;
+  }
+
+  .detect-control-actions {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .detect-control-main {
+    align-items: stretch;
+  }
+
+  .detect-field,
+  .detect-field-conf {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .detect-run-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .detect-control-actions {
+    width: 100%;
+  }
+
+  .detect-control-actions .btn {
+    flex: 1 1 140px;
+    justify-content: center;
+  }
+
+  .detect-control-foot .detect-auto-hint {
+    margin-left: 0;
+  }
+
+  .dashcam-card-head {
+    align-items: flex-start;
+  }
+
+  .dashcam-head-status {
+    justify-content: flex-start;
+  }
+
+  .dashcam-control-row {
+    align-items: stretch;
+  }
+
+  .dashcam-run-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .dashcam-run-actions .btn {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .dashcam-condition-row .field-hint {
+    margin-left: 0;
+  }
+
+  .dashcam-hud {
+    padding: 10px;
+  }
+
+  .hud-engine {
+    display: none;
+  }
+
+  .dashcam-alert {
+    bottom: 56px;
+    width: calc(100% - 16px);
+    gap: 8px;
+    padding: 7px 8px;
+  }
+
+  .dashcam-alert-mark {
+    width: 24px;
+    height: 24px;
+    font-size: 13px;
+  }
+
+  .dashcam-alert-kicker,
+  .dashcam-alert-copy > span:last-child {
+    display: none;
+  }
+
+  .dashcam-alert-copy strong {
+    font-size: 13px;
+    line-height: 1.3;
+  }
+
+  .dashcam-alert-conf {
+    font-size: 14px;
+  }
+
+  .qcvn-dialog {
+    width: calc(100vw - 20px);
+    max-height: 92vh;
+  }
+
+  .qcvn-shell {
+    max-height: calc(92vh - 2px);
+  }
+
+  .qcvn-dialog-head,
+  .qcvn-dialog-toolbar,
+  .qcvn-dialog-body {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .qcvn-dialog-toolbar .catalog-toolbar-foot {
+    flex-direction: column;
+    gap: 2px;
+  }
+}

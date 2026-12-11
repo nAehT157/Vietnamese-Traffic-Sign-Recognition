@@ -3,7 +3,11 @@
  */
 
 export function renderHistogramSvg(svgEl, hist) {
-  if (!svgEl || !hist) return;
+  if (!svgEl) return;
+  if (!hist) {
+    svgEl.innerHTML = "";
+    return;
+  }
   const W = 640;
   const H = 82;
   const padY = 6;
