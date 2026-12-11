@@ -28,6 +28,13 @@ from app.domain.catalog import (
     TRAFFIC_SIGNS,
     resolve_yolo_label,
 )
+from app.domain.supergroups import (
+    SUPERGROUP_META,
+    is_supergroup_detector,
+    normalize_supergroup_key,
+    resolve_supergroup_from_detector_label,
+)
+from app.services.cnn_classifier import TrafficSignCNNClassifier, is_cnn_checkpoint
 from app.services.icon_verifier import FAMILY_CODES as ICON_FAMILY_CODES
 from app.services.icon_verifier import IconVerifier
 from app.services.prohibitory_matcher import ProhibitoryMatcher
@@ -134,9 +141,8 @@ class TrafficSignVisionEngine:
         self.templates: dict[str, dict[str, Any]] = {}
         self.yolo_model = None
         self.yolo_model_path: str | None = None
-        self.cls_model = None
-        self.cls_model_path: str | None = None
-        self._cls_device: str | None = None
+        self.is_4group_detector: bool = False
+        self.cnn_classifier = TrafficSignCNNClassifier(self.models_dir, self.project_root)
         self._qcvn_thumb_cache: dict[str, str] = {}
         self.prohibitory_matcher = ProhibitoryMatcher()
         self.prohibitory_verifier = ProhibitoryVerifier()
@@ -145,6 +151,16 @@ class TrafficSignVisionEngine:
         self.warning_verifier = WarningVerifier()
         self._build_reference_templates()
         self._discover_optional_weights()
+
+    @property
+    def cls_model(self) -> Any:
+        if self.cnn_classifier._pt_model is not None:
+            return self.cnn_classifier._pt_model
+        return self.cnn_classifier._yolo_cls
+
+    @property
+    def cls_model_path(self) -> str | None:
+        return self.cnn_classifier.model_path
 
     def _build_reference_templates(self) -> None:
         """Pre-computes 64x64 tight-cropped color, mask, and gradient templates for QCVN 41:2019."""
@@ -189,47 +205,42 @@ class TrafficSignVisionEngine:
     def _discover_optional_weights(self) -> None:
         if not self.models_dir.exists():
             return
-        # Prefer best.pt explicitly before any other .pt file
-        preferred = self.models_dir / "best.pt"
+        # Prefer best.pt explicitly, then best_4group.pt, then other detect .pt files
+        preferred_names = ("best.pt", "best_4group.pt")
         candidates: list[Path] = []
-        if preferred.exists():
-            candidates.append(preferred)
-        for p in sorted(self.models_dir.glob("*.pt")):
-            if p != preferred:
+        for name in preferred_names:
+            p = self.models_dir / name
+            if p.exists():
                 candidates.append(p)
+        for p in sorted(self.models_dir.glob("*.pt")):
+            if p in candidates:
+                continue
+            low = p.name.lower()
+            if "cls" in low or "cnn" in low or "before-sync" in low:
+                continue
+            candidates.append(p)
         for p in candidates:
             ok, _ = self.load_yolo_weights(p)
             if ok:
                 break
-        self._load_classifier_model()
+        if not self.cnn_classifier.is_loaded:
+            self.cnn_classifier.discover_and_load()
 
-    def _load_classifier_model(self) -> None:
-        """Loads the 257-class QCVN second-stage classifier (best_cls257.pt)."""
-        if not self.models_dir.exists():
-            return
-        candidates: list[Path] = []
-        for name in ("best_cls257.pt", "best_cls.pt"):
-            p = self.models_dir / name
-            if p.exists():
-                candidates.append(p)
-        for p in sorted(self.models_dir.glob("*cls*.pt")):
-            if p not in candidates:
-                candidates.append(p)
-        for p in candidates:
-            try:
-                from ultralytics import YOLO  # type: ignore
+    def load_classifier_weights(self, target: Path | str) -> tuple[bool, str]:
+        return self.cnn_classifier.load(target)
 
-                model = YOLO(str(p))
-                if getattr(model, "task", "") != "classify":
-                    continue
-                self.cls_model = model
-                try:
-                    self.cls_model_path = str(p.resolve().relative_to(self.project_root.resolve()))
-                except ValueError:
-                    self.cls_model_path = p.name
-                return
-            except Exception:
-                continue
+    def load_model_auto(self, target: Path | str) -> tuple[bool, str, str]:
+        """Auto-detects whether a .pt file is a Stage-2 CNN classifier or Stage-1 YOLO detector."""
+        path_obj = Path(target)
+        if not path_obj.is_absolute():
+            candidate = self.models_dir / path_obj
+            if candidate.exists():
+                path_obj = candidate
+        if is_cnn_checkpoint(path_obj):
+            ok, msg = self.load_classifier_weights(path_obj)
+            return ok, msg, "classifier"
+        ok, msg = self.load_yolo_weights(path_obj)
+        return ok, msg, "detector"
 
     def list_available_models(self) -> list[str]:
         if not self.models_dir.exists():
@@ -243,22 +254,25 @@ class TrafficSignVisionEngine:
         return len(names) if names else 0
 
     def get_classifier_num_classes(self) -> int:
-        if self.cls_model is None:
-            return 0
-        names = getattr(self.cls_model, "names", None)
-        return len(names) if names else 0
+        return self.cnn_classifier.num_classes
 
     def model_info(self) -> dict[str, Any]:
+        cls_info = self.cnn_classifier.info()
         return {
             "detector": {
                 "path": self.yolo_model_path,
                 "classes": self.get_yolo_num_classes(),
+                "mode": "4-supergroup" if self.is_4group_detector else "fine-grained",
+                "supergroups": list(SUPERGROUP_META.keys()) if self.is_4group_detector else [],
             },
             "classifier": {
-                "path": self.cls_model_path,
-                "classes": self.get_classifier_num_classes(),
+                "path": cls_info["path"],
+                "classes": cls_info["num_classes"],
+                "arch": cls_info["arch"],
+                "backend": cls_info["backend"],
             },
             "postprocessing": [
+                "cnn_2stage_classifier",
                 "prohibitory_matcher",
                 "prohibitory_verifier",
                 "icon_verifier",
@@ -310,11 +324,13 @@ class TrafficSignVisionEngine:
                     "Hãy chọn best.pt (detect) cho tầng phát hiện."
                 )
             self.yolo_model = model
+            self.is_4group_detector = is_supergroup_detector(getattr(model, "names", None))
             try:
                 self.yolo_model_path = str(path_obj.resolve().relative_to(self.project_root.resolve()))
             except ValueError:
                 self.yolo_model_path = path_obj.name
-            return True, f"Đã nạp mô hình YOLO: {self.yolo_model_path} ({len(model.names)} lớp)"
+            mode_tag = "4 siêu nhóm" if self.is_4group_detector else f"{len(model.names)} lớp"
+            return True, f"Đã nạp mô hình YOLO: {self.yolo_model_path} ({mode_tag})"
         except Exception as exc:
             return False, f"Không nạp được mô hình YOLO: {exc}"
 
@@ -516,53 +532,19 @@ class TrafficSignVisionEngine:
             return True
         return False
 
-    def _classify_257(self, crop: np.ndarray) -> dict[str, Any] | None:
-        if self.cls_model is None or crop is None or crop.size == 0:
-            return None
-        try:
-            if self._cls_device:
-                res = self.cls_model.predict(
-                    source=crop, imgsz=224, verbose=False, device=self._cls_device
-                )[0]
-            else:
-                res = self.cls_model.predict(source=crop, imgsz=224, verbose=False)[0]
-        except Exception:
-            if self._cls_device != "cpu":
-                try:
-                    res = self.cls_model.predict(
-                        source=crop, imgsz=224, verbose=False, device="cpu"
-                    )[0]
-                    self._cls_device = "cpu"
-                except Exception:
-                    return None
-            else:
-                return None
-        probs = getattr(res, "probs", None)
-        if probs is None:
-            return None
-        names = res.names or getattr(self.cls_model, "names", {})
-        try:
-            ids = [int(v) for v in probs.top5]
-            confs = [float(v) for v in probs.top5conf]
-        except Exception:
-            return None
-        top: list[dict[str, Any]] = []
-        for idx, conf in zip(ids, confs):
-            label = str(names.get(idx, idx))
-            meta = resolve_yolo_label(label)
-            canon = meta["code"] if meta else label
-            top.append({"code": canon, "label": label, "score": conf})
-        if not top:
-            return None
-        top.sort(key=lambda item: item["score"], reverse=True)
-        margin = top[0]["score"] - top[1]["score"] if len(top) > 1 else top[0]["score"]
-        return {
-            "code": top[0]["code"],
-            "label": top[0]["label"],
-            "score": top[0]["score"],
-            "margin": margin,
-            "top": top,
-        }
+    def _classify_257(
+        self,
+        crop: np.ndarray,
+        segmented_crop: np.ndarray | None = None,
+        expected_supergroup: str | None = None,
+        supergroup_conf: float = 0.0,
+    ) -> dict[str, Any] | None:
+        return self.cnn_classifier.predict(
+            raw_crop=crop,
+            segmented_crop=segmented_crop,
+            expected_supergroup=expected_supergroup,
+            supergroup_conf=supergroup_conf,
+        )
 
     def _top3_entries(self, code: str, confidence: float, cls_res: dict[str, Any] | None) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
@@ -658,28 +640,45 @@ class TrafficSignVisionEngine:
         yolo_label: str = "",
         fallback: bool = False,
         yolo_present: bool = False,
+        expected_supergroup: str | None = None,
+        supergroup_conf: float = 0.0,
     ) -> dict[str, Any] | None:
-        """Classifies a high-resolution crop and runs the QCVN verifier stack."""
+        """
+        Stage-2 ROI analysis:
+          1. Segments & normalizes crop via sign_segmentation (224x224)
+          2. Runs Stage-2 CNN classifier (multi-view raw + segmented, supergroup-guided)
+          3. Applies QCVN domain verifiers (prohibitory, warning, STOP, number/symbol refiners)
+        """
         if crop is None or crop.size == 0 or min(crop.shape[:2]) < 16:
             return None
 
-        raw_cls = self._classify_257(crop)
-        seg_cls = None
+        yolo_meta = resolve_yolo_label(yolo_code) if yolo_code else None
+        # Derive soft supergroup hint for Stage-2 CNN
+        hint_sg = expected_supergroup
+        hint_conf = float(supergroup_conf)
+        if hint_sg is None and yolo_meta is not None and yolo_conf >= 0.70:
+            hint_sg = normalize_supergroup_key(yolo_meta.get("category"))
+            hint_conf = float(yolo_conf)
+
+        seg_img = None
         try:
             norm = segment_and_enhance(crop, size=224, fill=0.82)
             if norm.get("found") and norm.get("image") is not None:
-                seg_cls = self._classify_257(norm["image"])
+                seg_img = norm["image"]
         except Exception:
-            seg_cls = None
-        cls_best = raw_cls
-        if seg_cls is not None and (cls_best is None or seg_cls["score"] > cls_best["score"] + 0.02):
-            cls_best = seg_cls
+            seg_img = None
+
+        cls_best = self._classify_257(
+            crop,
+            segmented_crop=seg_img,
+            expected_supergroup=hint_sg,
+            supergroup_conf=hint_conf,
+        )
         cls_score = float(cls_best["score"]) if cls_best else 0.0
         cls_margin = float(cls_best["margin"]) if cls_best else 0.0
 
         code = yolo_code
         bits: list[str] = []
-        yolo_meta = resolve_yolo_label(yolo_code) if yolo_code else None
 
         if cls_best is not None and code is not None:
             override = False
@@ -734,9 +733,12 @@ class TrafficSignVisionEngine:
                 code = cls_best["code"]
                 bits.append("cls257")
         elif cls_best is not None and code is None:
-            if cls_score >= 0.30 and cls_margin >= 0.03:
+            # In 4-supergroup 2-stage mode, Stage-2 CNN is the primary classifier.
+            min_cls = 0.25 if expected_supergroup is not None else 0.30
+            min_mgn = 0.02 if expected_supergroup is not None else 0.03
+            if cls_score >= min_cls and cls_margin >= min_mgn:
                 code = cls_best["code"]
-                bits.append("cls257")
+                bits.append("cnn_2stage" if expected_supergroup is not None else "cls257")
 
         # Railway-crossing triangles (W.210/W.211a/W.211b) are often labelled
         # as P.106a by the detector and as a round mandatory sign by QCVN257.
@@ -906,6 +908,30 @@ class TrafficSignVisionEngine:
                 code = "R.122"
                 bits.append("stop_verifier")
 
+        # 4-Supergroup fallback when Stage-2 CNN weights have not been loaded yet
+        if code is None and expected_supergroup is not None:
+            if expected_supergroup == "warning":
+                try:
+                    w_fb = self.warning_verifier.verify(crop)
+                    if w_fb and w_fb.get("code"):
+                        code = w_fb["code"]
+                        bits.append("warning_verifier")
+                except Exception:
+                    pass
+            if code is None:
+                # Fall back to strict OpenCV QCVN template matcher constrained to the detected supergroup
+                hsv_c = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+                mr, mb, my = self._hsv_masks(hsv_c)
+                um = cv2.bitwise_or(cv2.bitwise_or(mr, mb), my)
+                tpl_res = self._classify_roi(crop, um)
+                tpl_sg = normalize_supergroup_key(tpl_res["meta"].get("category"))
+                if tpl_res["raw_similarity"] >= 0.52 and (
+                    tpl_sg == expected_supergroup
+                    or (tpl_res["code"] in ("P.122", "R.122") and expected_supergroup in ("prohibitory", "mandatory"))
+                ):
+                    code = tpl_res["code"]
+                    bits.append("qcvn_template_fallback")
+
         if code is None:
             return None
         meta = resolve_yolo_label(code)
@@ -965,8 +991,11 @@ class TrafficSignVisionEngine:
             if cls_best is not None and cls_score < 0.40 and matcher_res is None:
                 return None
 
-        if "cls257" in bits and cls_best is not None:
-            confidence = 0.45 * yolo_conf + 0.55 * cls_score if yolo_conf > 0 else cls_score
+        if ("cnn_2stage" in bits or "cls257" in bits) and cls_best is not None:
+            if expected_supergroup is not None and supergroup_conf > 0:
+                confidence = 0.72 * cls_score + 0.28 * float(supergroup_conf)
+            else:
+                confidence = 0.45 * yolo_conf + 0.55 * cls_score if yolo_conf > 0 else cls_score
         elif matcher_res is not None and "matcher" in bits:
             confidence = max(yolo_conf, float(matcher_res["best_score"]))
         elif bits:
@@ -1055,12 +1084,26 @@ class TrafficSignVisionEngine:
                 continue
             if not self._crop_has_sign_structure(crop):
                 continue
-            label_meta = resolve_yolo_label(prop["label"])
-            yolo_code = label_meta["code"] if label_meta else None
-            analysis = self._analyze_crop(
-                crop, yolo_code=yolo_code, yolo_conf=prop["conf"],
-                yolo_label=prop["label"],
-            )
+            if self.is_4group_detector:
+                supergroup = resolve_supergroup_from_detector_label(prop["label"])
+                analysis = self._analyze_crop(
+                    crop,
+                    yolo_code=None,
+                    yolo_conf=prop["conf"],
+                    yolo_label=prop["label"],
+                    expected_supergroup=supergroup,
+                    supergroup_conf=prop["conf"],
+                )
+            else:
+                supergroup = None
+                label_meta = resolve_yolo_label(prop["label"])
+                yolo_code = label_meta["code"] if label_meta else None
+                analysis = self._analyze_crop(
+                    crop,
+                    yolo_code=yolo_code,
+                    yolo_conf=prop["conf"],
+                    yolo_label=prop["label"],
+                )
             if analysis is None:
                 continue
             extras = {
@@ -1073,7 +1116,18 @@ class TrafficSignVisionEngine:
                 "classifier_score": round(float(analysis["cls_score"]), 3),
                 "matcher_score": round(float(analysis["matcher_score"]), 3),
             }
-            source_engine = "YOLO+QCVN257" if analysis["bits"] else "YOLO"
+            if supergroup is not None:
+                extras["supergroup"] = supergroup
+                extras["supergroup_vi"] = SUPERGROUP_META[supergroup]["name_vi"]
+                extras["supergroup_conf"] = round(float(prop["conf"]), 3)
+            if self.is_4group_detector:
+                source_engine = (
+                    f"YOLO-4Group + CNN ({self.cnn_classifier.arch_name})"
+                    if "cnn_2stage" in analysis["bits"]
+                    else "YOLO-4Group + QCVN"
+                )
+            else:
+                source_engine = "YOLO+CNN" if analysis["bits"] else "YOLO"
             det = self._make_detection(
                 analysis["code"], analysis["confidence"], prop["bbox"], (h, w),
                 prop["cls_id"], source_engine, roi_bgr=crop,
@@ -2175,10 +2229,15 @@ class TrafficSignVisionEngine:
                 f"({board['count']} biểu tượng): đây là biểu tượng trên bảng, "
                 "không phải biển báo thực địa."
             )
-        if self.cls_model is None:
-            warnings.append(
-                "Chưa nạp best_cls257.pt: chỉ dùng YOLO + bộ xác minh QCVN."
-            )
+        if not self.cnn_classifier.is_loaded:
+            if self.is_4group_detector:
+                warnings.append(
+                    "Đang dùng YOLO 4 siêu nhóm nhưng chưa nạp mô hình CNN Tầng 2 (best_cnn.pt / best_cls257.pt): tạm dùng bộ xác minh QCVN."
+                )
+            else:
+                warnings.append(
+                    "Chưa nạp mô hình CNN Tầng 2 (best_cnn.pt / best_cls257.pt): chỉ dùng YOLO + bộ xác minh QCVN."
+                )
 
         detections.sort(key=lambda d: d["confidence"], reverse=True)
         stage4_img = self._draw_annotated_output(stage2_img, detections)
@@ -2191,30 +2250,30 @@ class TrafficSignVisionEngine:
         psnr_clahe = compute_psnr(stage0_img, stage2_img)
         mask_coverage = round(100.0 * float(np.count_nonzero(union_closed)) / float(h * w), 2)
 
+        det_tag = "YOLO-4Group" if self.is_4group_detector else "Ultralytics YOLO"
+        cnn_tag = f" + CNN ({self.cnn_classifier.arch_name})" if self.cnn_classifier.is_loaded else ""
         if detector_mode == "yolo":
-            active_engine_label = (
-                f"Ultralytics YOLO ({self.yolo_model_path or 'chưa nạp .pt'})"
-                + (" + QCVN257" if self.cls_model is not None else "")
-            )
+            active_engine_label = f"{det_tag} ({self.yolo_model_path or 'chưa nạp .pt'}){cnn_tag}"
         elif detector_mode == "opencv":
             active_engine_label = "OpenCV HSV + Mẫu QCVN 41:2019"
         else:
             active_engine_label = (
-                f"Hybrid: YOLO ({self.yolo_model_path}) + QCVN257 + OpenCV lọc chặt"
+                f"Hybrid: {det_tag} ({self.yolo_model_path}){cnn_tag} + OpenCV lọc chặt"
                 if self.yolo_model
                 else "Hybrid: OpenCV + QCVN (Chưa nạp .pt)"
             )
 
         s4_imgsz = min(yolo_imgsz, 640) if max(h, w) < 1000 else yolo_imgsz
         tiling_active = enable_tiling and max(h, w) >= 1000
+        cls_badge = f" · CNN({self.cnn_classifier.arch_name})" if self.cnn_classifier.is_loaded else ""
         s4_tech = (
-            f"YOLO {s4_imgsz}px"
+            f"{'4-Group' if self.is_4group_detector else 'YOLO'} {s4_imgsz}px"
             + (" + tiling" if tiling_active else "")
             + (" + multi-scale" if enable_multiscale else "")
-            + (f" · cls257" if self.cls_model is not None else "")
+            + cls_badge
             + f" · conf≥{yolo_conf:.2f}"
             if detector_mode == "yolo"
-            else ("OpenCV NCC + QCVN" if detector_mode == "opencv" else f"Hybrid {s4_imgsz}px · cls257 · conf≥{yolo_conf:.2f}")
+            else ("OpenCV NCC + QCVN" if detector_mode == "opencv" else f"Hybrid {s4_imgsz}px{cls_badge} · conf≥{yolo_conf:.2f}")
         )
 
         return {
@@ -2223,9 +2282,11 @@ class TrafficSignVisionEngine:
             "yolo_loaded": self.yolo_model is not None,
             "yolo_model_path": self.yolo_model_path,
             "yolo_num_classes": self.get_yolo_num_classes(),
-            "classifier_loaded": self.cls_model is not None,
-            "classifier_model_path": self.cls_model_path,
+            "yolo_is_4group": self.is_4group_detector,
+            "classifier_loaded": self.cnn_classifier.is_loaded,
+            "classifier_model_path": self.cnn_classifier.model_path,
             "classifier_num_classes": self.get_classifier_num_classes(),
+            "classifier_arch": self.cnn_classifier.arch_name,
             "model_info": self.model_info(),
             "warnings": warnings,
             "board": board,

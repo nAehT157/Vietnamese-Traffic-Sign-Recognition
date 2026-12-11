@@ -69,9 +69,12 @@ def health():
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_model_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
-        "classifier_loaded": eng.cls_model is not None,
-        "classifier_model_path": eng.cls_model_path,
+        "yolo_is_4group": eng.is_4group_detector,
+        "classifier_loaded": eng.cnn_classifier.is_loaded,
+        "classifier_model_path": eng.cnn_classifier.model_path,
         "classifier_num_classes": eng.get_classifier_num_classes(),
+        "classifier_arch": eng.cnn_classifier.arch_name,
+        "model_info": eng.model_info(),
     })
 
 
@@ -126,9 +129,12 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
-        "classifier_loaded": eng.cls_model is not None,
-        "classifier_path": eng.cls_model_path,
+        "yolo_is_4group": eng.is_4group_detector,
+        "classifier_loaded": eng.cnn_classifier.is_loaded,
+        "classifier_path": eng.cnn_classifier.model_path,
         "classifier_num_classes": eng.get_classifier_num_classes(),
+        "classifier_arch": eng.cnn_classifier.arch_name,
+        "model_info": eng.model_info(),
         "available_models": eng.list_available_models(),
         "trained_metrics": trained_metrics,
         "initial_result": initial_result,
@@ -152,24 +158,52 @@ def process_image():
     return jsonify(result)
 
 
-@api_v1.route("/models", methods=["POST"])
+@api_v1.route("/models", methods=["GET", "POST"])
 def load_or_upload_model():
     eng = _get_engine()
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
-    if request.is_json:
-        payload = request.get_json(silent=True) or {}
-        model_name = str(payload.get("model_name", "")).strip()
-        if not model_name:
-            return jsonify({"ok": False, "message": "Chưa chọn tên mô hình."}), 400
-        target = MODELS_DIR / model_name if (MODELS_DIR / model_name).exists() else Path(model_name)
-        ok, msg = eng.load_yolo_weights(target)
+    if request.method == "GET":
         return jsonify({
-            "ok": ok,
-            "message": msg,
+            "available_models": eng.list_available_models(),
+            "model_info": eng.model_info(),
             "yolo_loaded": eng.yolo_model is not None,
             "yolo_path": eng.yolo_model_path,
             "yolo_num_classes": eng.get_yolo_num_classes(),
+            "yolo_is_4group": eng.is_4group_detector,
+            "classifier_loaded": eng.cnn_classifier.is_loaded,
+            "classifier_path": eng.cnn_classifier.model_path,
+            "classifier_num_classes": eng.get_classifier_num_classes(),
+            "classifier_arch": eng.cnn_classifier.arch_name,
+        })
+
+    if request.is_json:
+        payload = request.get_json(silent=True) or {}
+        model_name = str(payload.get("model_name", "")).strip()
+        role = str(payload.get("role", "auto")).strip().lower()
+        if not model_name:
+            return jsonify({"ok": False, "message": "Chưa chọn tên mô hình."}), 400
+        target = MODELS_DIR / model_name if (MODELS_DIR / model_name).exists() else Path(model_name)
+        if role == "classifier":
+            ok, msg = eng.load_classifier_weights(target)
+            loaded_role = "classifier"
+        elif role == "detector":
+            ok, msg = eng.load_yolo_weights(target)
+            loaded_role = "detector"
+        else:
+            ok, msg, loaded_role = eng.load_model_auto(target)
+        return jsonify({
+            "ok": ok,
+            "message": msg,
+            "loaded_role": loaded_role,
+            "yolo_loaded": eng.yolo_model is not None,
+            "yolo_path": eng.yolo_model_path,
+            "yolo_num_classes": eng.get_yolo_num_classes(),
+            "yolo_is_4group": eng.is_4group_detector,
+            "classifier_loaded": eng.cnn_classifier.is_loaded,
+            "classifier_path": eng.cnn_classifier.model_path,
+            "classifier_num_classes": eng.get_classifier_num_classes(),
+            "classifier_arch": eng.cnn_classifier.arch_name,
             "available_models": eng.list_available_models(),
         }), (200 if ok else 400)
 
@@ -178,19 +212,30 @@ def load_or_upload_model():
         return jsonify({"ok": False, "message": "Vui lòng chọn tệp trọng số .pt hợp lệ."}), 400
     safe_name = secure_filename(file.filename)
     if not safe_name.lower().endswith(".pt"):
-        return jsonify({"ok": False, "message": "Chỉ hỗ trợ tệp trọng số định dạng .pt của Ultralytics YOLO."}), 400
+        return jsonify({"ok": False, "message": "Chỉ hỗ trợ tệp trọng số định dạng .pt (YOLO hoặc CNN)."}), 400
 
     save_path = MODELS_DIR / safe_name
     file.save(str(save_path))
-    ok, msg = eng.load_yolo_weights(save_path)
+    role = str(request.form.get("role", "auto")).strip().lower()
+    if role == "classifier":
+        ok, msg = eng.load_classifier_weights(save_path)
+        loaded_role = "classifier"
+    elif role == "detector":
+        ok, msg = eng.load_yolo_weights(save_path)
+        loaded_role = "detector"
+    else:
+        ok, msg, loaded_role = eng.load_model_auto(save_path)
     return jsonify({
         "ok": ok,
         "message": msg,
+        "loaded_role": loaded_role,
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
-        "classifier_loaded": eng.cls_model is not None,
-        "classifier_path": eng.cls_model_path,
+        "yolo_is_4group": eng.is_4group_detector,
+        "classifier_loaded": eng.cnn_classifier.is_loaded,
+        "classifier_path": eng.cnn_classifier.model_path,
         "classifier_num_classes": eng.get_classifier_num_classes(),
+        "classifier_arch": eng.cnn_classifier.arch_name,
         "available_models": eng.list_available_models(),
     }), (200 if ok else 400)
