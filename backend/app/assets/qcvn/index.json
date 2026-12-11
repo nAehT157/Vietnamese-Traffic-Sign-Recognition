@@ -1033,7 +1033,7 @@
   },
   "R.415a": {
     "code": "R.415a",
-    "name": "Biển gộp làn đường theo phương tiện",
+    "name": "Biển gộp là đường theo phương tiện",
     "category": "mandatory",
     "file": "R.415a.png"
   },
@@ -1540,5 +1540,201 @@
     "name": "Tốc độ tối đa cho phép (120 km/h)",
     "category": "prohibitory",
     "file": "P.127-120.png"
+  },
+  "R.411": {
+    "code": "R.411",
+    "name": "Hướng đi trên mỗi làn đường phải theo",
+    "category": "mandatory",
+    "geometry": "square",
+    "file": "R.411.png"
+  },
+  "R.404a": {
+    "code": "R.404a",
+    "name": "Hết đường dành cho ô tô",
+    "category": "mandatory",
+    "geometry": "square",
+    "file": "R.404a.png"
+  },
+  "R.404b": {
+    "code": "R.404b",
+    "name": "Hết đường dành cho ô tô, mô tô",
+    "category": "mandatory",
+    "geometry": "square",
+    "file": "R.404b.png"
+  },
+  "R.412": {
+    "code": "R.412",
+    "name": "Làn đường dành riêng cho xe khách/xe buýt",
+    "category": "mandatory",
+    "geometry": "square",
+    "file": "R.412.png"
+  },
+  "I.425": {
+    "code": "I.425",
+    "name": "Bệnh viện",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.425.png"
+  },
+  "I.427": {
+    "code": "I.427",
+    "name": "Trạm sửa chữa",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.427.png"
+  },
+  "I.428": {
+    "code": "I.428",
+    "name": "Cửa hàng xăng dầu",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.428.png"
+  },
+  "I.429": {
+    "code": "I.429",
+    "name": "Nơi rửa xe",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.429.png"
+  },
+  "I.430": {
+    "code": "I.430",
+    "name": "Điện thoại",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.430.png"
+  },
+  "I.431": {
+    "code": "I.431",
+    "name": "Trạm dừng nghỉ/Ăn uống",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.431.png"
+  },
+  "I.432": {
+    "code": "I.432",
+    "name": "Khách sạn",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.432.png"
+  },
+  "I.433": {
+    "code": "I.433",
+    "name": "Nơi nghỉ mát",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.433.png"
+  },
+  "I.435": {
+    "code": "I.435",
+    "name": "Bến xe điện",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.435.png"
+  },
+  "I.438": {
+    "code": "I.438",
+    "name": "Hết đường cao tốc",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.438.png"
+  },
+  "I.439": {
+    "code": "I.439",
+    "name": "Tốc độ tối đa/tối thiểu trên cao tốc",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.439.png"
+  },
+  "I.440": {
+    "code": "I.440",
+    "name": "Tên cầu",
+    "category": "informatory",
+    "geometry": "rectangle",
+    "file": "I.440.png"
+  },
+  "I.441": {
+    "code": "I.441",
+    "name": "Đoạn đường thi công",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.441.png"
+  },
+  "I.443": {
+    "code": "I.443",
+    "name": "Chợ",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.443.png"
+  },
+  "I.444": {
+    "code": "I.444",
+    "name": "Xe kéo moóc",
+    "category": "informatory",
+    "geometry": "square",
+    "file": "I.444.png"
+  },
+  "S.504": {
+    "code": "S.504",
+    "name": "Làn xe",
+    "category": "auxiliary",
+    "geometry": "rectangle",
+    "file": "S.504.png"
+  },
+  "S.507": {
+    "code": "S.507",
+    "name": "Hướng rẽ sọc đỏ trắng",
+    "category": "auxiliary",
+    "geometry": "rectangle",
+    "file": "S.507.png"
+  },
+  "S.509": {
+    "code": "S.509",
+    "name": "Thuyết minh biển chính / Chiều cao an toàn",
+    "category": "auxiliary",
+    "geometry": "rectangle",
+    "file": "S.509.png"
+  },
+  "IE.450": {
+    "code": "IE.450",
+    "name": "Lối vào đường cao tốc",
+    "category": "informatory",
+    "geometry": "rectangle",
+    "file": "IE.450.png"
+  },
+  "IE.451": {
+    "code": "IE.451",
+    "name": "Chỉ dẫn khoảng cách/lối ra cao tốc",
+    "category": "informatory",
+    "geometry": "rectangle",
+    "file": "IE.451.png"
+  },
+  "IE.454": {
+    "code": "IE.454",
+    "name": "Trạm nghỉ/Đỗ xe cao tốc",
+    "category": "informatory",
+    "geometry": "rectangle",
+    "file": "IE.454.png"
+  },
+  "IE.465": {
+    "code": "IE.465",
+    "name": "Tiêu phản quang sọc vàng đen",
+    "category": "informatory",
+    "geometry": "rectangle",
+    "file": "IE.465.png"
+  },
+  "I.452": {
+    "code": "I.452",
+    "name": "Chỉ dẫn địa danh/khoảng cách",
+    "category": "informatory",
+    "geometry": "rectangle",
+    "file": "I.452.png"
+  },
+  "I.463a": {
+    "code": "I.463a",
+    "name": "Chỉ dẫn địa danh",
+    "category": "informatory",
+    "geometry": "rectangle",
+    "file": "I.463a.png"
   }
 }

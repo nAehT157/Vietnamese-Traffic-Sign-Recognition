@@ -1,16 +1,15 @@
 ﻿"""
-Đọc giá trị số trên biển: "30t", "4,2m", "50".
+Đọc giá trị số/chữ trên biển: "10t", "3,3m", "100", khung giờ S.508*.
 
-Vì sao cần: mã QCVN P.115/P.117/P.118 không chứa giá trị cụ thể (P.115 chỉ
-là "hạn chế trọng tải"), còn mẫu QCVN tĩnh chỉ minh họa một giá trị (10t).
-Người dùng cần thấy đúng giá trị trên biển thật.
+Hai tầng, ưu tiên offline & nhẹ:
+  1. Digit-template reader (CPU, không cần model) đọc chữ số trên biển tròn.
+  2. RapidOCR ONNX (CPU, offline) đọc thêm hậu tố "t"/"m" và nội dung biển phụ.
 
-Cách làm (không cần OCR nặng):
-  1. Chuẩn hoá crop, cắt sát vòng đỏ, lấy lõi trắng (bỏ 17% mỗi cạnh).
-  2. Với P.117/P.118, che 2 tam giác đen ở mép trên-dưới / trái-phải.
-  3. Nhị phân Otsu, tách các cụm chữ số (bỏ chữ "t"/"m" nhỏ và dấu phẩy).
-  4. So khớp từng chữ số với template 0–9 render từ font bold bằng Dice.
-  5. Ghép lại, kiểm tra regex theo nhóm biển.
+Quy tắc:
+  - P.115/P.116: hậu tố "t" → tải trọng.
+  - P.117/P.118/P.119: hậu tố "m" → chiều cao/ngang/dài.
+  - P.127-*: giá trị tốc độ; OCR chỉ dùng khi cần xác minh.
+  - S.508*: trả text khung giờ/nội dung OCR để gắn kèm kết quả.
 
 Trả ``None`` nếu không đủ tự tin — không đoán bừa.
 """
@@ -18,12 +17,14 @@ Trả ``None`` nếu không đủ tự tin — không đoán bừa.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from app.domain.catalog import SPEED_LIMIT_VALUES
 from app.services.sign_number_refiner import _normalize
 
 FONT_CANDIDATES = (
@@ -36,6 +37,107 @@ SIZE = 160
 DIGIT_W, DIGIT_H = 40, 60
 MIN_DIGIT_SCORE = 0.52
 MIN_SEQUENCE_SCORE = 0.55
+
+NUMBER_CODES = {"P.115", "P.116", "P.117", "P.118", "P.119"}
+AUX_PREFIX = "S.508"
+OCR_MIN_CONF = 0.28
+PLACE_TEXT_CODES = frozenset({
+    "IE.450", "IE.451", "IE.452", "IE.463a",
+    "I.414a", "I.414b", "I.414c", "I.414d",
+    "I.419a", "I.419b", "I.440", "I.452", "I.463a", "S.509",
+})
+
+_OCR_ENGINE = None
+_OCR_FAILED = False
+
+
+def _get_ocr():
+    """Lazy CPU RapidOCR; models are bundled in the wheel (100% offline)."""
+    global _OCR_ENGINE, _OCR_FAILED
+    if _OCR_ENGINE is not None or _OCR_FAILED:
+        return _OCR_ENGINE
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+
+        _OCR_ENGINE = RapidOCR()
+    except Exception:
+        _OCR_FAILED = True
+        _OCR_ENGINE = None
+    return _OCR_ENGINE
+
+
+def _ocr_roi(roi_bgr: np.ndarray, code: str | None = None) -> dict | None:
+    """Runs OCR on an upscaled ROI and returns joined text + confidence."""
+    if roi_bgr is None or roi_bgr.size == 0:
+        return None
+    engine = _get_ocr()
+    if engine is None:
+        return None
+    work = roi_bgr
+    if code and (code.startswith("P.127-") or code in NUMBER_CODES):
+        work = _normalize(roi_bgr)
+    h, w = work.shape[:2]
+    if min(h, w) < 240:
+        scale = min(4.0, 320.0 / max(1.0, float(min(h, w))))
+        work = cv2.resize(work, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    try:
+        result, _elapse = engine(work)
+    except Exception:
+        return None
+    if not result:
+        return None
+    texts: list[str] = []
+    confs: list[float] = []
+    for item in result:
+        if len(item) < 3:
+            continue
+        text = str(item[1]).strip()
+        try:
+            conf = float(item[2])
+        except (TypeError, ValueError):
+            conf = 0.0
+        if text and conf >= OCR_MIN_CONF:
+            texts.append(text)
+            confs.append(conf)
+    if not texts:
+        return None
+    return {
+        "text": " ".join(texts),
+        "confidence": round(float(min(confs)), 3),
+        "items": texts,
+    }
+
+
+def _parse_ocr_text(text: str) -> dict | None:
+    if not text:
+        return None
+    norm = text.replace("–", "-").replace("—", "-").replace(",", ".")
+    norm = re.sub(r"\s+", " ", norm).strip()
+    speed = re.fullmatch(r"(\d{2,3})\s*(?:km/?h)?", norm, flags=re.IGNORECASE)
+    if speed:
+        value = int(speed.group(1))
+        if value in SPEED_LIMIT_VALUES:
+            return {"kind": "speed", "value": str(value), "text": f"{value} km/h"}
+    value = re.search(r"(\d{1,2}(?:\.\d)?)\s*([tm])\b", norm, flags=re.IGNORECASE)
+    if value:
+        number = value.group(1)
+        suffix = value.group(2).lower()
+        display = number.replace(".", ",") if "." in number else number
+        return {
+            "kind": "value",
+            "value": number,
+            "suffix": suffix,
+            "text": f"{display}{suffix}",
+        }
+    clock = re.search(
+        r"(\d{1,2}\s*[:h]\s*\d{2})\s*-\s*(\d{1,2}\s*[:h]\s*\d{2})",
+        norm,
+    )
+    if clock:
+        start = re.sub(r"\s+", "", clock.group(1)).replace("h", ":")
+        end = re.sub(r"\s+", "", clock.group(2)).replace("h", ":")
+        return {"kind": "time", "text": f"{start}-{end}"}
+    return {"kind": "text", "text": text}
 
 
 def _render_digit(ch: str) -> np.ndarray | None:
@@ -209,13 +311,8 @@ def _load_digit_bank() -> dict[str, list[np.ndarray]]:
 _DIGIT_BANK: dict[str, list[np.ndarray]] = _load_digit_bank()
 
 
-def read_sign_value(roi_bgr: np.ndarray, code: str) -> dict | None:
-    if roi_bgr is None or roi_bgr.size == 0:
-        return None
-    if code.startswith("P.127-"):
-        value = code.split("-", 1)[1]
-        return {"text": f"{value} km/h", "value": value, "confidence": 1.0}
-
+def _read_digit_value(roi_bgr: np.ndarray, code: str) -> dict | None:
+    """Digit-template reader (no model): returns raw numeric string + confidence."""
     th = _core_black(roi_bgr, code)
     if th is None:
         return None
@@ -271,24 +368,194 @@ def read_sign_value(roi_bgr: np.ndarray, code: str) -> dict | None:
     text = "".join(chars).strip(".")
     if not text or not text.replace(".", "").isdigit():
         return None
-    confidence = min(scores) if scores else 0.0
+    return {
+        "value": text,
+        "confidence": round(min(scores) if scores else 0.0, 3),
+        "source": "digit_template",
+    }
 
-    if code in ("P.115", "P.116"):
-        suffix = "t"
-    elif code in ("P.117", "P.118", "P.119"):
-        suffix = "m"
-    elif code.startswith("P.127-"):
-        suffix = " km/h"
-    else:
+
+def read_place_text(roi_bgr: np.ndarray) -> dict | None:
+    """OCR tóm tắt dòng chữ địa danh trên biển chỉ dẫn (IE.*, I.414*, I.440…)."""
+    result = _ocr_roi(roi_bgr)
+    if not result:
+        return None
+    items: list[str] = []
+    for raw in result.get("items", []):
+        text = re.sub(r"\s+", " ", str(raw)).strip()
+        if len(text) < 2:
+            continue
+        if not re.search(r"[0-9A-Za-zÀ-ỹ]", text):
+            continue
+        items.append(text)
+    if not items:
+        return None
+    summary = " · ".join(items[:5])[:180]
+    return {
+        "text": summary,
+        "value": "",
+        "code": "",
+        "suffix": "",
+        "source": "rapidocr_place",
+        "confidence": result.get("confidence", 0.0),
+    }
+
+
+def read_sign_value(
+    roi_bgr: np.ndarray,
+    code: str,
+    use_ocr: bool = True,
+) -> dict | None:
+    """Đọc giá trị số/chữ; OCR là tầng phụ, digit-template là tầng chính.
+
+    Trả thêm ``code`` (gợi ý mã sau khi đọc hậu tố) và ``ocr_text`` để tầng
+    vision_engine quyết định ghi đè hay không.
+    """
+    if roi_bgr is None or roi_bgr.size == 0 or not code:
         return None
 
-    # QCVN P.117/P.118 thường có 1 chữ số phần nguyên + 1 chữ số thập phân.
-    if suffix == "m" and "." not in text and len(text) <= 3:
-        # Không có dấu phẩy nhưng có 2 chữ số: giữ nguyên (VD 4m).
-        pass
-    display = text.replace(".", ",") if suffix in ("t", "m") else text
+    if code.startswith(AUX_PREFIX):
+        ocr = _ocr_roi(roi_bgr, code) if use_ocr else None
+        parsed = _parse_ocr_text(ocr["text"]) if ocr else None
+        text = str((parsed or {}).get("text") or (ocr or {}).get("text") or "").strip()
+        if not text:
+            return None
+        return {
+            "text": text,
+            "value": "",
+            "confidence": round(float((ocr or {}).get("confidence", 0.0)), 3),
+            "code": code,
+            "suffix": "",
+            "ocr_suffix": "",
+            "ocr_text": text,
+            "source": "ocr",
+        }
+
+    is_speed = code.startswith("P.127-")
+    if not is_speed and code not in NUMBER_CODES:
+        return None
+    if is_speed and not use_ocr:
+        value = code.split("-", 1)[1]
+        return {
+            "text": f"{value} km/h",
+            "value": value,
+            "confidence": 1.0,
+            "code": code,
+            "suffix": "",
+            "ocr_suffix": "",
+            "ocr_text": "",
+            "source": "code",
+        }
+
+    ocr = _ocr_roi(roi_bgr, code) if use_ocr else None
+    parsed = _parse_ocr_text(ocr["text"]) if ocr else None
+    digits = _read_digit_value(roi_bgr, code)
+    ocr_kind = str((parsed or {}).get("kind") or "")
+    ocr_value = str((parsed or {}).get("value") or "").strip()
+    ocr_suffix = str((parsed or {}).get("suffix") or "").strip().lower()
+    ocr_conf = float((ocr or {}).get("confidence", 0.0))
+    digit_value = str((digits or {}).get("value") or "").strip()
+    digit_conf = float((digits or {}).get("confidence", 0.0))
+
+    if is_speed:
+        static_value = code.split("-", 1)[1]
+        candidates: list[tuple[str, float, str]] = []
+        if ocr_kind == "speed" and ocr_value.isdigit() and int(ocr_value) in SPEED_LIMIT_VALUES:
+            candidates.append((ocr_value, ocr_conf, "ocr"))
+        if digit_value.isdigit() and int(digit_value) in SPEED_LIMIT_VALUES:
+            candidates.append((digit_value, digit_conf, "digit_template"))
+        best_value, best_conf, best_source = static_value, 0.0, "code"
+        if (
+            ocr_kind == "speed"
+            and ocr_value.isdigit()
+            and int(ocr_value) in SPEED_LIMIT_VALUES
+            and ocr_value != static_value
+            and ocr_conf >= 0.70
+        ):
+            best_value, best_conf, best_source = ocr_value, ocr_conf, "ocr"
+        else:
+            for value, conf, source in candidates:
+                if conf >= 0.55 and conf > best_conf:
+                    best_value, best_conf, best_source = value, conf, source
+        if best_source == "code":
+            best_conf = 1.0
+        if ocr_suffix == "t":
+            display = best_value.replace(".", ",")
+            return {
+                "text": f"{display}t",
+                "value": best_value,
+                "confidence": round(max(best_conf, ocr_conf), 3),
+                "code": "P.115",
+                "suffix": "t",
+                "ocr_suffix": ocr_suffix,
+                "ocr_text": str((ocr or {}).get("text", "")),
+                "source": best_source,
+            }
+        if ocr_suffix == "m":
+            display = best_value.replace(".", ",")
+            return {
+                "text": f"{display}m",
+                "value": best_value,
+                "confidence": round(max(best_conf, ocr_conf), 3),
+                "code": "P.117",
+                "suffix": "m",
+                "ocr_suffix": ocr_suffix,
+                "ocr_text": str((ocr or {}).get("text", "")),
+                "source": best_source,
+            }
+        return {
+            "text": f"{best_value} km/h",
+            "value": best_value,
+            "confidence": round(best_conf, 3),
+            "code": f"P.127-{best_value}",
+            "suffix": "",
+            "ocr_suffix": ocr_suffix,
+            "ocr_text": str((ocr or {}).get("text", "")),
+            "source": best_source,
+        }
+
+    # P.115/P.116/P.117/P.118/P.119
+    value = ""
+    confidence = 0.0
+    source = ""
+    if digit_value and ocr_value:
+        if digit_value == ocr_value:
+            value, confidence, source = digit_value, max(digit_conf, ocr_conf), "ocr+digit"
+        elif digit_conf >= 0.60 and digit_conf >= ocr_conf:
+            value, confidence, source = digit_value, digit_conf, "digit_template"
+        else:
+            value, confidence, source = ocr_value, ocr_conf, "ocr"
+    elif digit_value:
+        value, confidence, source = digit_value, digit_conf, "digit_template"
+    elif ocr_value:
+        value, confidence, source = ocr_value, ocr_conf, "ocr"
+    if not value:
+        return None
+
+    suffix = "t" if code in ("P.115", "P.116") else "m"
+    suggested = code
+    if ocr_suffix in ("t", "m"):
+        suffix = ocr_suffix
+        if suffix == "t":
+            suggested = "P.115"
+        elif code in ("P.117", "P.118", "P.119"):
+            suggested = code
+        else:
+            suggested = "P.117"
+    elif ocr_kind == "speed" and code in ("P.115", "P.116"):
+        # OCR sees a plain speed number; vision_engine only applies this if the
+        # geometry refiner does NOT confirm the small "t".
+        if ocr_value.isdigit() and int(ocr_value) in SPEED_LIMIT_VALUES:
+            suggested = f"P.127-{ocr_value}"
+
+    display = value.replace(".", ",") if suffix in ("t", "m") else value
     return {
         "text": f"{display}{suffix}",
-        "value": text,
-        "confidence": round(confidence, 3),
+        "value": value,
+        "confidence": round(float(confidence), 3),
+        "code": suggested,
+        "suffix": suffix,
+        "ocr_suffix": ocr_suffix,
+        "ocr_text": str((ocr or {}).get("text", "")),
+        "source": source,
     }

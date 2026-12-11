@@ -8,3 +8,5 @@ albumentations==1.4.24
 matplotlib>=3.8.0
 tqdm>=4.66.0
 kagglehub>=0.3.0
+rapidocr-onnxruntime>=1.2.3
+onnxruntime>=1.17.0

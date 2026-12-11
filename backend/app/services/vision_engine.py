@@ -28,6 +28,7 @@ from app.domain.catalog import (
     TRAFFIC_SIGNS,
     resolve_yolo_label,
 )
+from app.domain.value_classes import VALUE_CLASSES
 from app.services.icon_verifier import FAMILY_CODES as ICON_FAMILY_CODES
 from app.services.icon_verifier import IconVerifier
 from app.services.prohibitory_matcher import ProhibitoryMatcher
@@ -40,7 +41,7 @@ from app.services.sign_symbol_refiner import (
     distinguish_124_variants,
     distinguish_uturn_split,
 )
-from app.services.sign_value_reader import read_sign_value
+from app.services.sign_value_reader import PLACE_TEXT_CODES, read_place_text, read_sign_value
 from app.services.stop_verifier import StopVerifier
 from app.services.warning_verifier import WarningVerifier
 
@@ -138,6 +139,8 @@ class TrafficSignVisionEngine:
         self.cls_model_path: str | None = None
         self._cls_device: str | None = None
         self._qcvn_thumb_cache: dict[str, str] = {}
+        self._ocr_calls = 0
+        self._ocr_max_calls = 2
         self.prohibitory_matcher = ProhibitoryMatcher()
         self.prohibitory_verifier = ProhibitoryVerifier()
         self.icon_verifier = IconVerifier()
@@ -272,26 +275,35 @@ class TrafficSignVisionEngine:
         }
 
     def _qcvn_template_url(self, code: str) -> str:
-        if code in self.templates:
-            return self.templates[code]["thumb_url"]
         if code in self._qcvn_thumb_cache:
             return self._qcvn_thumb_cache[code]
+        # Luôn ưu tiên PNG chuẩn trong assets/qcvn (và qcvn_values cho lớp số)
+        # trước hình vẽ thủ công nền đen của sample_scenes.
+        path = None
         entry = QCVN_INDEX.get(code)
-        if not entry:
-            self._qcvn_thumb_cache[code] = ""
-            return ""
-        path = Path(__file__).resolve().parents[1] / "assets" / "qcvn" / str(entry.get("file", ""))
-        if not path.exists():
-            self._qcvn_thumb_cache[code] = ""
-            return ""
-        img = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
-        if img is None:
-            self._qcvn_thumb_cache[code] = ""
-            return ""
-        thumb = cv2.resize(img, (96, 96), interpolation=cv2.INTER_AREA)
-        url = encode_png_data_url(thumb)
-        self._qcvn_thumb_cache[code] = url
-        return url
+        if entry and entry.get("file"):
+            path = Path(__file__).resolve().parents[1] / "assets" / "qcvn" / str(entry["file"])
+        if path is None or not path.exists():
+            path = Path(__file__).resolve().parents[1] / "assets" / "qcvn_values" / f"{code}.png"
+        if path.exists():
+            img = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+            if img is not None:
+                if img.ndim == 2:
+                    img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+                elif img.shape[2] == 4:
+                    alpha = img[:, :, 3:4].astype(np.float32) / 255.0
+                    rgb = img[:, :, :3].astype(np.float32)
+                    img = np.clip(rgb * alpha + 255.0 * (1.0 - alpha), 0, 255).astype(np.uint8)
+                thumb = cv2.resize(img, (96, 96), interpolation=cv2.INTER_AREA)
+                url = encode_png_data_url(thumb)
+                self._qcvn_thumb_cache[code] = url
+                return url
+        if code in self.templates:
+            url = self.templates[code]["thumb_url"]
+            self._qcvn_thumb_cache[code] = url
+            return url
+        self._qcvn_thumb_cache[code] = ""
+        return ""
 
     def load_yolo_weights(self, target: Path | str) -> tuple[bool, str]:
         try:
@@ -572,6 +584,8 @@ class TrafficSignVisionEngine:
         entries.append({"code": code, "name_vi": meta["name_vi"], "score": round(float(confidence), 3)})
         if cls_res:
             for item in cls_res.get("top", []):
+                if str(item.get("code", "")).strip().lower() == "background":
+                    continue
                 if item["code"] == code:
                     continue
                 item_meta = resolve_yolo_label(item["code"])
@@ -677,12 +691,36 @@ class TrafficSignVisionEngine:
         cls_score = float(cls_best["score"]) if cls_best else 0.0
         cls_margin = float(cls_best["margin"]) if cls_best else 0.0
 
+        # Classifier tầng 2 có lớp `background`: box fallback hoặc box YOLO
+        # conf thấp mà top-1 là background thì loại ngay, không đoán bừa.
+        if cls_best is not None and str(cls_best.get("code")).strip().lower() == "background":
+            if fallback or yolo_code is None or yolo_conf < 0.60:
+                return None
+            cls_best = None
+            cls_score = 0.0
+            cls_margin = 0.0
+
         code = yolo_code
         bits: list[str] = []
         yolo_meta = resolve_yolo_label(yolo_code) if yolo_code else None
 
         if cls_best is not None and code is not None:
             override = False
+            # Biển cấm ghép xích lô + xe lam (P.113) dễ bị YOLO nhận thành
+            # P.104/P.105. Cho classifier P.113 ghi đè khi YOLO chỉ trung bình.
+            p113_override = bool(
+                code in ("P.104", "P.105")
+                and yolo_conf < 0.80
+                and str(cls_best.get("code")) == "P.113"
+                and cls_score >= 0.45
+                and cls_margin >= 0.08
+            )
+            r411_override = bool(
+                code == "R.420"
+                and str(cls_best.get("code")) == "R.411"
+                and cls_score >= 0.55
+                and cls_margin >= 0.08
+            )
             yolo_is_warning = bool(
                 yolo_meta is not None and yolo_meta["category"] == "warning"
             )
@@ -730,6 +768,10 @@ class TrafficSignVisionEngine:
                 and cls_margin >= 0.15
             ):
                 override = True
+            if p113_override:
+                override = True
+            if r411_override:
+                override = True
             if override and cls_best["code"] != code:
                 code = cls_best["code"]
                 bits.append("cls257")
@@ -737,6 +779,61 @@ class TrafficSignVisionEngine:
             if cls_score >= 0.30 and cls_margin >= 0.03:
                 code = cls_best["code"]
                 bits.append("cls257")
+
+        # Lớp giá trị rời rạc (P.127-20, P.115-10t, P.117-3.3m, R.306-60, …):
+        # classifier được train trực tiếp theo từng mức số nên được quyền
+        # quyết định trước bộ đọc số/OCR khi ảnh mờ.  Chỉ cần confidence vừa phải.
+        value_from_classifier = False
+        cls_value = VALUE_CLASSES.get(str(cls_best.get("code"))) if cls_best else None
+        if cls_value is not None and cls_score >= 0.35 and cls_margin >= 0.03:
+            if code != cls_best["code"]:
+                code = cls_best["code"]
+            if "cls257_value" not in bits:
+                bits.append("cls257_value")
+            value_from_classifier = True
+
+        # Guard hình học: classifier đôi khi bỏ qua chữ "t"/tam giác và nhầm
+        # P.115/P.117/P.118 thành P.127-*. Chỉ sửa *họ biển*, không đụng mức số
+        # mà classifier đã học (nếu top-5 có lớp con đúng họ thì dùng lớp đó).
+        if value_from_classifier and cls_value is not None:
+            base_code = str(cls_value.get("base_code") or "")
+            ref = None
+            try:
+                if base_code == "P.127":
+                    ref = refine_number_sign(crop, code)
+                elif base_code in ("P.115", "P.117", "P.118"):
+                    ref = refine_number_sign(crop, base_code)
+            except Exception:
+                ref = None
+            ref_code = str((ref or {}).get("code") or "")
+            if ref_code and ref_code != base_code and ref_code in ("P.115", "P.117", "P.118"):
+                best_sub = None
+                for item in (cls_best.get("top") or []):
+                    candidate = VALUE_CLASSES.get(str(item.get("code")))
+                    if candidate and candidate.get("base_code") == ref_code:
+                        best_sub = str(item["code"])
+                        break
+                if best_sub:
+                    code = best_sub
+                    cls_value = VALUE_CLASSES[best_sub]
+                else:
+                    code = ref_code
+                    cls_value = None
+                    value_from_classifier = False
+                bits.append("value_family_guard")
+            elif fallback and base_code in ("P.115", "P.117", "P.118") and not ref_code:
+                # Fallback OpenCV crop không có dấu "t"/tam giác: classifier dễ
+                # nhầm "60" thành "6t". Nếu top-5 có lớp tốc độ, ưu tiên lớp đó.
+                best_speed = None
+                for item in (cls_best.get("top") or []):
+                    candidate = VALUE_CLASSES.get(str(item.get("code")))
+                    if candidate and candidate.get("base_code") == "P.127":
+                        best_speed = str(item["code"])
+                        break
+                if best_speed:
+                    code = best_speed
+                    cls_value = VALUE_CLASSES[best_speed]
+                    bits.append("value_family_guard")
 
         # Railway-crossing triangles (W.210/W.211a/W.211b) are often labelled
         # as P.106a by the detector and as a round mandatory sign by QCVN257.
@@ -776,10 +873,11 @@ class TrafficSignVisionEngine:
 
         # All-prohibitory template matcher (P.110a/P.111a/P.112/P.115/P.117/P.118 …)
         matcher_res = None
-        try:
-            matcher_res = self.prohibitory_matcher.match(crop)
-        except Exception:
-            matcher_res = None
+        if not value_from_classifier:
+            try:
+                matcher_res = self.prohibitory_matcher.match(crop)
+            except Exception:
+                matcher_res = None
         if matcher_res is not None and matcher_res["best_score"] >= 0.56 and matcher_res["margin"] >= 0.015:
             current_meta = resolve_yolo_label(code) if code else None
             if code is None or (current_meta is not None and current_meta["category"] == "prohibitory"):
@@ -798,9 +896,26 @@ class TrafficSignVisionEngine:
                 code = pv["code"]
                 bits.append("prohibitory_verifier")
 
-        # Numeric sign structure: P.127 vs P.115/P.117/P.118
+        # Numeric sign structure: P.127 vs P.115/P.117/P.118, plus light OCR.
         number_ref = None
-        if code and (code.startswith("P.127-") or code in HEIGHT_CODES):
+        number_value = None
+        geometry_confirmed = None
+        if value_from_classifier and cls_value is not None:
+            raw_value = str(cls_value.get("value_text") or "")
+            number_value = {
+                "text": raw_value,
+                "value": raw_value.split()[0].replace(",", ".").rstrip("tm") if raw_value else "",
+                "code": code,
+                "suffix": "",
+                "source": "classifier_value",
+            }
+            geometry_confirmed = code
+        elif code and (
+            code.startswith("P.127-")
+            or code in HEIGHT_CODES
+            or code.startswith("R.306")
+            or code in VALUE_CLASSES
+        ):
             try:
                 number_ref = refine_number_sign(crop, code)
             except Exception:
@@ -809,27 +924,80 @@ class TrafficSignVisionEngine:
                 if number_ref["code"] != code or number_ref.get("confirmed"):
                     code = number_ref["code"]
                     bits.append("number_refiner")
+                if number_ref.get("confirmed"):
+                    geometry_confirmed = number_ref["code"]
 
-        # A 100/80/60 km/h sign is sometimes classified as P.115 ("10t").
-        # Only keep P.115 when the number refiner explicitly confirms the small
-        # "t" suffix; otherwise read the digits and restore P.127-<value>.
-        if code == "P.115":
-            confirmed_t = bool(
-                number_ref is not None
-                and number_ref.get("code") == "P.115"
-                and number_ref.get("confirmed")
+        if not value_from_classifier and code and (
+            code.startswith("P.127-")
+            or code in HEIGHT_CODES
+            or code.startswith("R.306")
+            or code in VALUE_CLASSES
+            or code.startswith("S.508")
+        ):
+            # OCR is a second opinion: only run it when geometry is not
+            # confirmed, the sign is an auxiliary text plate, or a speed
+            # prediction is uncertain.  This keeps normal speed signs fast.
+            need_ocr = bool(
+                code.startswith("S.508")
+                or (code in HEIGHT_CODES and geometry_confirmed is None)
+                or (
+                    code.startswith("P.127-")
+                    and (cls_score < 0.75 or yolo_conf < 0.60)
+                )
             )
-            if not confirmed_t:
-                try:
-                    digit_value = read_sign_value(crop, "P.115")
-                except Exception:
-                    digit_value = None
-                raw_value = str((digit_value or {}).get("value", "")).strip()
-                if raw_value.isdigit():
+            if need_ocr:
+                if self._ocr_calls >= self._ocr_max_calls:
+                    need_ocr = False
+                else:
+                    self._ocr_calls += 1
+            try:
+                number_value = read_sign_value(crop, code, use_ocr=need_ocr)
+            except Exception:
+                number_value = None
+            if number_value is None and not need_ocr:
+                if self._ocr_calls < self._ocr_max_calls:
+                    self._ocr_calls += 1
+                    try:
+                        number_value = read_sign_value(crop, code, use_ocr=True)
+                    except Exception:
+                        number_value = None
+
+            if not code.startswith("S.508") and geometry_confirmed is None:
+                suggested = str((number_value or {}).get("code") or "")
+                raw_value = str((number_value or {}).get("value") or "").strip()
+                ocr_suffix = str((number_value or {}).get("ocr_suffix") or "")
+                if (
+                    suggested
+                    and suggested != code
+                    and (suggested.startswith("P.127-") or suggested in HEIGHT_CODES)
+                ):
+                    code = suggested
+                    source = str((number_value or {}).get("source") or "")
+                    bits.append("ocr_value" if "ocr" in source else "number_refiner")
+                elif code == "P.115" and ocr_suffix != "t" and raw_value.isdigit():
                     numeric = int(raw_value)
                     if numeric in SPEED_LIMIT_VALUES and numeric >= 40:
                         code = f"P.127-{numeric}"
                         bits.append("speed_value")
+
+            # Rebuild the display text to match the final code.
+            if number_value is not None:
+                if code.startswith("P.127-"):
+                    speed_value = str(
+                        number_value.get("value") or code.split("-", 1)[1]
+                    )
+                    number_value["text"] = f"{speed_value} km/h"
+                    number_value["value"] = speed_value
+                    number_value["code"] = code
+                    number_value["suffix"] = ""
+                elif code in HEIGHT_CODES:
+                    raw_value = str(number_value.get("value") or "")
+                    if raw_value:
+                        suffix = "t" if code in ("P.115", "P.116") else "m"
+                        display = raw_value.replace(".", ",")
+                        number_value["text"] = f"{display}{suffix}"
+                        number_value["code"] = code
+                        number_value["suffix"] = suffix
 
         # P.124c/d/e/f and P.124a/P.137 symbol variants
         if code in ("P.124c", "P.124d", "P.124e", "P.124f"):
@@ -912,9 +1080,90 @@ class TrafficSignVisionEngine:
         if meta is None:
             return None
 
+        # Tam giác vàng rỗng ruột: không đủ căn cứ gán bất kỳ biển cảnh báo nào.
+        if meta.get("category") == "warning" and self._triangle_core_ink(crop) < 0.01:
+            return None
+
+        # Quy tắc màu cho biển cao tốc / tiêu phản quang: classifier đôi khi
+        # nhầm bảng xanh lá thành biển tốc độ, hoặc sọc vàng-đen thành DP.135.
+        hsv_gate = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        red_g, blue_g, yellow_g = self._hsv_masks(hsv_gate)
+        total_g = float(crop.shape[0] * crop.shape[1])
+        green_g = cv2.inRange(hsv_gate, np.array([35, 55, 35]), np.array([92, 255, 255]))
+        green_ratio = float(np.count_nonzero(green_g)) / total_g
+        blue_ratio = float(np.count_nonzero(blue_g)) / total_g
+        white_g = cv2.inRange(hsv_gate, np.array([0, 0, 170]), np.array([180, 60, 255]))
+        white_ratio = float(np.count_nonzero(white_g)) / total_g
+        yellow_ratio = float(np.count_nonzero(yellow_g)) / total_g
+        red_ratio = float(np.count_nonzero(red_g)) / total_g
+        gray_g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        dark_ratio = float(np.count_nonzero(gray_g < 80)) / total_g
+        aspect_g = crop.shape[1] / float(max(1, crop.shape[0]))
+        if (
+            code != "IE.465"
+            and yellow_ratio >= 0.15
+            and dark_ratio >= 0.15
+            and red_ratio < 0.05
+            and blue_ratio < 0.05
+            and aspect_g < 0.95
+        ):
+            code = "IE.465"
+            meta = resolve_yolo_label(code) or meta
+            bits.append("stripe_rule")
+        elif green_ratio >= 0.15 and aspect_g >= 0.90 and not str(code).startswith("IE."):
+            best_ie = None
+            best_ie_score = 0.0
+            for item in (cls_best or {}).get("top", []):
+                candidate = str(item.get("code", ""))
+                if candidate.startswith("IE.") and float(item.get("score", 0.0)) > best_ie_score:
+                    best_ie = candidate
+                    best_ie_score = float(item.get("score", 0.0))
+            if best_ie in ("IE.450", "IE.454") and best_ie_score >= 0.50:
+                code = best_ie
+            else:
+                code = "IE.451"
+            meta = resolve_yolo_label(code) or meta
+            bits.append("green_guide_rule")
+        # Quy tắc nền xanh dương có chữ trắng: I.452/I.463a/I.440 dễ bị classifier
+        # nhầm với I.419a/I.444. Dùng top-5 + OCR "CẦU" để chọn đúng mã.
+        if (
+            blue_ratio >= 0.18
+            and white_ratio >= 0.05
+            and aspect_g >= 0.90
+            and not str(code).startswith(("I.440", "I.452", "I.463a"))
+        ):
+            top_codes = [str(item.get("code")) for item in (cls_best or {}).get("top", [])]
+            if any(candidate in top_codes for candidate in ("I.440", "I.452", "I.463a")):
+                place_text = ""
+                if self._ocr_calls < self._ocr_max_calls:
+                    self._ocr_calls += 1
+                    try:
+                        _place = read_place_text(crop)
+                    except Exception:
+                        _place = None
+                    if _place:
+                        place_text = str(_place.get("text", ""))
+                        number_value = {
+                            "text": place_text, "value": "", "code": code,
+                            "suffix": "", "source": "rapidocr_place",
+                        }
+                text_upper = place_text.upper()
+                if "CẦU" in text_upper or "CAU" in text_upper:
+                    code = "I.440"
+                elif str((cls_best or {}).get("code")) == "I.463a" and cls_score >= 0.55:
+                    code = "I.463a"
+                else:
+                    code = "I.452"
+                meta = resolve_yolo_label(code) or meta
+                bits.append("blue_guide_rule")
+
+
         # Reject physically impossible colour/geometry (sky classed as a red sign,
         # red square borders that are not a QCVN prohibitory circle, …)
-        if not str(code).startswith("S.") and code not in ("P.122", "R.122"):
+        guide_rule_hit = any(
+            bit in bits for bit in ("green_guide_rule", "stripe_rule", "blue_guide_rule")
+        )
+        if not guide_rule_hit and not str(code).startswith("S.") and code not in ("P.122", "R.122"):
             if self._color_is_hopeless(crop, meta):
                 return None
         if (
@@ -923,6 +1172,24 @@ class TrafficSignVisionEngine:
             and self._red_square_corners(crop)
         ):
             return None
+
+        # OCR địa danh cho biển chỉ dẫn (IE.*, I.414*, I.440, S.509) — chỉ chạy
+        # sau khi đã qua cổng màu/hình học, và trong hạn mức OCR mỗi frame.
+        if code in PLACE_TEXT_CODES and self._ocr_calls < self._ocr_max_calls:
+            self._ocr_calls += 1
+            try:
+                place = read_place_text(crop)
+            except Exception:
+                place = None
+            if place and place.get("text"):
+                number_value = {
+                    "text": str(place["text"]),
+                    "value": "",
+                    "code": code,
+                    "suffix": "",
+                    "source": "rapidocr_place",
+                }
+                bits.append("ocr_place")
 
         if fallback:
             ch, cw = crop.shape[:2]
@@ -939,7 +1206,10 @@ class TrafficSignVisionEngine:
             )
             verifier_ok = any(
                 bit in bits
-                for bit in ("icon_verifier", "warning_verifier", "stop_verifier", "prohibitory_verifier")
+                for bit in (
+                    "icon_verifier", "warning_verifier", "stop_verifier", "prohibitory_verifier",
+                    "green_guide_rule", "stripe_rule", "blue_guide_rule", "ocr_place",
+                )
             )
             template_support = matcher_ok or verifier_ok
             only_cls_source = not template_support and not yolo_present
@@ -965,7 +1235,7 @@ class TrafficSignVisionEngine:
             if cls_best is not None and cls_score < 0.40 and matcher_res is None:
                 return None
 
-        if "cls257" in bits and cls_best is not None:
+        if ("cls257" in bits or "cls257_value" in bits) and cls_best is not None:
             confidence = 0.45 * yolo_conf + 0.55 * cls_score if yolo_conf > 0 else cls_score
         elif matcher_res is not None and "matcher" in bits:
             confidence = max(yolo_conf, float(matcher_res["best_score"]))
@@ -975,12 +1245,14 @@ class TrafficSignVisionEngine:
             confidence = yolo_conf
         confidence = float(min(0.99, max(0.0, confidence)))
 
-        value = None
-        if code.startswith("P.127-") or code in ("P.115", "P.116", "P.117", "P.118", "P.119"):
-            try:
-                value = read_sign_value(crop, code)
-            except Exception:
-                value = None
+        value = number_value if code and (
+            code.startswith("P.127-")
+            or code.startswith("R.306")
+            or code in ("P.115", "P.116", "P.117", "P.118", "P.119")
+            or code in VALUE_CLASSES
+            or code in PLACE_TEXT_CODES
+            or code.startswith("S.508")
+        ) else None
 
         return {
             "code": code,
@@ -1447,6 +1719,30 @@ class TrafficSignVisionEngine:
         return metrics["circularity"] < 0.82
 
     @staticmethod
+    def _triangle_core_ink(roi_bgr: np.ndarray) -> float:
+        """Tỉ lệ pixel tối trong lõi tam giác vàng; ~0 nếu tam giác rỗng ruột."""
+        if roi_bgr is None or roi_bgr.size == 0:
+            return 0.0
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        red, _blue, yellow = TrafficSignVisionEngine._hsv_masks(hsv)
+        red = cv2.morphologyEx(red, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        metrics = TrafficSignVisionEngine._contour_metrics(red)
+        if metrics is None:
+            return 0.0
+        x, y, bw, bh = metrics["bbox"]
+        cx1, cx2 = x + int(0.30 * bw), x + int(0.70 * bw)
+        cy1, cy2 = y + int(0.32 * bh), y + int(0.80 * bh)
+        inner = hsv[cy1:cy2, cx1:cx2]
+        if inner.size == 0:
+            return 0.0
+        yellow_core = yellow[cy1:cy2, cx1:cx2]
+        yellow_ratio = float(np.count_nonzero(yellow_core)) / float(yellow_core.size)
+        if yellow_ratio < 0.12:
+            return 0.0
+        dark = ((inner[:, :, 2] < 95) & (inner[:, :, 1] < 175)).astype(np.uint8)
+        return float(np.count_nonzero(dark)) / float(dark.size)
+
+    @staticmethod
     def _blue_disc_closed(roi_bgr: np.ndarray) -> bool:
         """True when the crop is dominated by a blue circular mandatory sign."""
         hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
@@ -1497,6 +1793,24 @@ class TrafficSignVisionEngine:
             and metrics["solidity"] >= 0.70
             and metrics["vertices"] <= 8
             and 0.50 <= aspect <= 2.00
+        )
+
+    @staticmethod
+    def _green_rect_closed(roi_bgr: np.ndarray) -> bool:
+        """True when the crop contains a solid green expressway information sign."""
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        green = cv2.inRange(hsv, np.array([35, 55, 35]), np.array([92, 255, 255]))
+        green = cv2.morphologyEx(green, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        metrics = TrafficSignVisionEngine._contour_metrics(green)
+        if metrics is None:
+            return False
+        _x, _y, bw, bh = metrics["bbox"]
+        aspect = bw / float(max(1, bh))
+        return (
+            metrics["extent"] >= 0.45
+            and metrics["solidity"] >= 0.65
+            and metrics["vertices"] <= 8
+            and 0.40 <= aspect <= 3.20
         )
 
     @staticmethod
@@ -1573,6 +1887,18 @@ class TrafficSignVisionEngine:
             if yellow_ratio < 0.15 or red_ratio < 0.02:
                 return True
             return not TrafficSignVisionEngine._red_triangle_closed(roi_bgr)
+        if code.startswith("IE."):
+            if code == "IE.465":
+                gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+                dark_ratio = float(np.count_nonzero(gray < 80)) / total
+                return not (yellow_ratio >= 0.08 and dark_ratio >= 0.08)
+            green = cv2.inRange(hsv, np.array([35, 55, 35]), np.array([92, 255, 255]))
+            green_ratio = float(np.count_nonzero(green)) / total
+            white = cv2.inRange(hsv, np.array([0, 0, 170]), np.array([180, 60, 255]))
+            white_ratio = float(np.count_nonzero(white)) / total
+            if green_ratio < 0.15 or white_ratio < 0.03:
+                return True
+            return not TrafficSignVisionEngine._green_rect_closed(roi_bgr)
         if category == "mandatory":
             if blue_ratio < 0.18:
                 return True
@@ -1903,16 +2229,30 @@ class TrafficSignVisionEngine:
 
         out: list[dict[str, Any]] = []
         for x1, y1, x2, y2 in merged_boxes[:8]:
+            box_area = max(1.0, float((x2 - x1) * (y2 - y1)))
+            if strict_fallback and box_area / float(w * h) > 0.35:
+                continue
             overlapped = False
+            contained = 0
             for ydet in existing_detections:
                 yx1, yy1, yx2, yy2 = ydet["bbox_px"]
                 ix1, iy1 = max(x1, yx1), max(y1, yy1)
                 ix2, iy2 = min(x2, yx2), min(y2, yy2)
                 inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
                 union = max(1, (x2 - x1) * (y2 - y1) + (yx2 - yx1) * (yy2 - yy1) - inter)
+                y_area = max(1.0, float((yx2 - yx1) * (yy2 - yy1)))
+                coverage = inter / max(1.0, min(box_area, y_area))
+                if strict_fallback and coverage > 0.55:
+                    overlapped = True
+                    break
                 if inter / union > 0.25:
                     overlapped = True
                     break
+                cx, cy = (yx1 + yx2) / 2.0, (yy1 + yy2) / 2.0
+                if x1 <= cx <= x2 and y1 <= cy <= y2:
+                    contained += 1
+            if strict_fallback and contained >= 2:
+                overlapped = True
             if overlapped:
                 continue
 
@@ -2006,6 +2346,8 @@ class TrafficSignVisionEngine:
     def process_frame(self, bgr_raw: np.ndarray, params: dict[str, Any] | None = None) -> dict[str, Any]:
         p = params or {}
         t_start = time.perf_counter()
+        self._ocr_calls = 0
+        self._ocr_max_calls = max(0, min(4, int(p.get("ocr_max_calls", 2))))
 
         # Preserve higher detail for static images (up to 1280px max side by default)
         h0, w0 = bgr_raw.shape[:2]

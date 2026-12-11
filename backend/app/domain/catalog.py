@@ -11,6 +11,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from app.domain.value_classes import VALUE_CLASSES
+
 SIGN_CATEGORIES: dict[str, dict[str, str]] = {
     "prohibitory": {
         "id": "prohibitory",
@@ -321,16 +323,27 @@ def _qcvn_record(code: str, meta: dict[str, Any]) -> dict[str, Any]:
     if category not in _DEFAULT_CATEGORY_ACTION:
         category = "informatory"
     name_vi = str(meta.get("name") or code)
-    return {
+    record = {
         "code": code,
-        "template_code": code,
+        "template_code": str(meta.get("template_code") or code),
         "name_vi": name_vi,
         "name_en": f"QCVN {code}",
         "category": category,
-        "geometry": _qcvn_geometry(code, category),
+        "geometry": str(meta.get("geometry") or _qcvn_geometry(code, category)),
         "action_vi": _DEFAULT_CATEGORY_ACTION[category],
         "visual_cue": SIGN_CATEGORIES[category]["shape_vi"],
     }
+    value = VALUE_CLASSES.get(code)
+    if value:
+        record["base_code"] = value["base_code"]
+        record["value_text"] = value["value_text"]
+        record["name_en"] = value.get("name_en", record["name_en"])
+        record["action_vi"] = value.get("action_vi", record["action_vi"])
+        record["visual_cue"] = value.get("visual_cue", record["visual_cue"])
+    if code == "R.411":
+        record["name_en"] = "Lane Direction"
+        record["visual_cue"] = "Hình vuông nền xanh, mũi tên trắng chỉ hướng đi trên từng làn"
+    return record
 
 
 # Exact 1-to-1 QCVN 41:2019 catalog for all 52 classes in maitam/vietnamese-traffic-signs v8 (best.pt).
@@ -496,7 +509,9 @@ for _label, _code, _category, _geometry, _name_en in _BEST82_EXTRA_ROWS:
 # Explicit speed-limit catalog: every P.127-XX value used by the 82-class
 # detector and the 257-class classifier must resolve by code and by the common
 # Vietnamese label variants ("Giới hạn tốc độ 100km/h", "... (100km/h)", ...).
-SPEED_LIMIT_VALUES: tuple[int, ...] = (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120)
+SPEED_LIMIT_VALUES: tuple[int, ...] = (
+    10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100, 110, 120,
+)
 SPEED_LIMIT_CODES: frozenset[str] = frozenset(f"P.127-{v}" for v in SPEED_LIMIT_VALUES)
 for _value in SPEED_LIMIT_VALUES:
     _speed_code = f"P.127-{_value}"
@@ -547,6 +562,18 @@ for _code, _meta in QCVN_INDEX.items():
     _name = str(_meta.get("name") or "")
     if _name:
         YOLO_LABEL_LOOKUP.setdefault(_norm(_name), _rec)
+
+# Discrete value classes (P.127-20, P.115-10t, P.117-3.3m, R.306-60, …).
+# Existing P.127-XX codes come from QCVN_INDEX; the rest are supplemental.
+for _code, _meta in VALUE_CLASSES.items():
+    _existing = YOLO_LABEL_LOOKUP.get(_norm(_code))
+    if _existing is not None:
+        _existing["base_code"] = _meta["base_code"]
+        _existing["value_text"] = _meta["value_text"]
+        continue
+    _rec = _qcvn_record(_code, _meta)
+    YOLO_LABEL_LOOKUP[_norm(_code)] = _rec
+    YOLO_LABEL_LOOKUP.setdefault(_norm(str(_meta.get("name") or _code)), _rec)
 
 for _code, _meta in _SUPPLEMENTAL_QCVN_META.items():
     _rec = _qcvn_record(_code, _meta)
