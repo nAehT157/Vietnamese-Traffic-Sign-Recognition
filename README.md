@@ -27,7 +27,8 @@ Flask RESTful API Service (backend/app/api/v1_routes.py :5050)
        │      └─ S3: Phân đoạn màu HSV + Hình thái học + Trích biên Canny
        │
        └──► Tầng Phát hiện & Phân loại Ảnh tĩnh (S4)
-              ├─ Ultralytics YOLOv8 (.pt): 52 lớp, ánh xạ chính xác 1-1 mã QCVN, Agnostic NMS
+              ├─ Ultralytics YOLOv8 (.pt): 82 lớp, ánh xạ chính xác 1-1 mã QCVN, Agnostic NMS
+              ├─ Classifier tầng 2 (best_cls257.pt): 300+ lớp QCVN, lớp giá trị số rời rạc + background
               ├─ OpenCV Baseline: Tương quan NCC không âm (đã siết ngưỡng chống báo giả)
               └─ Hybrid: YOLO chính + bổ sung OpenCV lọc chặt cho cảnh đồ họa QCVN
 ```
@@ -36,7 +37,7 @@ Flask RESTful API Service (backend/app/api/v1_routes.py :5050)
 
 ## 2. Các cải tiến giảm tỷ lệ nhận diện sai
 
-1. **Ánh xạ chính xác 1-1 cho toàn bộ 52 lớp YOLO → QCVN 41:2019** (`backend/app/domain/catalog.py`): loại bỏ hoàn toàn kiểu so khớp chuỗi con gây đổi sai nhãn (ví dụ lỗi `Cấm dừng và đỗ xe` bị biến thành `P.122 STOP`, hay `Cấm rẽ phải và quay đầu` bị gán nhầm thành `P.123b`).
+1. **Ánh xạ chính xác 1-1 cho toàn bộ 82 lớp YOLO & 300+ lớp Classifier → QCVN 41:2019** (`backend/app/domain/catalog.py`, `backend/app/domain/value_classes.py`): phủ đầy đủ mã QCVN, các mức giá trị số rời rạc (`P.127-*`, `P.115`, `P.116`, `P.117`, `P.118`, `R.306`) và hỗ trợ RapidOCR đọc chữ biển phụ/chỉ dẫn.
 2. **Loại bỏ nhiễu False Positive từ nhánh OpenCV** (`backend/app/services/vision_engine.py`):
    - Khi tải lên ảnh thực tế và đã nạp `best.pt`, giao diện tự động chọn **Ultralytics YOLO thuần** thay vì ép chạy thêm OpenCV lên đèn xe/biển quảng cáo.
    - Nhánh OpenCV chuyển sang tương quan NCC không âm `max(0, corr)`, thêm cổng kiểm tra đồng thời hình ảnh + màu sắc + độ tương đồng và bỏ sàn độ tin cậy giả `52%`.
@@ -54,27 +55,33 @@ Flask RESTful API Service (backend/app/api/v1_routes.py :5050)
 .
 ├── backend/
 │   ├── app/
-│   │   ├── api/v1_routes.py         # RESTful API: /health, /bootstrap, /process, /models
+│   │   ├── api/v1_routes.py         # RESTful API: /health, /bootstrap, /process, /models, /qcvn
+│   │   ├── assets/                  # Thư viện PNG chuẩn QCVN 41:2019 & mẫu lớp giá trị số
 │   │   ├── core/config.py           # Cấu hình môi trường & đường dẫn
-│   │   ├── domain/catalog.py        # Danh mục QCVN 41:2019 & bảng ánh xạ chính xác 52 lớp
-│   │   └── services/
-│   │       ├── vision_engine.py     # Pipeline xử lý ảnh tĩnh 5 bước (S0..S4)
-│   │       └── sample_scenes.py     # Bộ vẽ 18 mẫu QCVN & 6 cảnh mẫu tĩnh
-│   ├── models/                      # Trọng số YOLO (best.pt, metrics.json)
-│   ├── tests/test_vision_api.py     # Kiểm thử API, ánh xạ 52 lớp, chống báo giả & 12/12 mẫu
+│   │   ├── domain/                  # catalog.py, sign_registry.py, value_classes.py
+│   │   └── services/                # vision_engine.py (S0..S4 + 2-stage + OCR) & các bộ verifier
+│   ├── models/                      # Trọng số triển khai (best.pt, best_cls257.pt, metrics.json)
+│   ├── tests/                       # test_vision_api, test_recognition_cases, test_postprocessing, test_sign_segmentation
 │   └── main.py
 ├── frontend/
-│   ├── index.html                   # Giao diện 2 tab: Phòng thí nghiệm ảnh & Thực nghiệm/QCVN
+│   ├── index.html                   # Giao diện SPA: Nhận diện, Phân tích S0–S4 & Thực nghiệm/QCVN
 │   └── src/
-│       ├── components/              # Bàn soi kéo rèm, biểu đồ Histogram, sổ kết quả ROI
-│       ├── features/                # pipelineLab.js, modelManager.js, qcvnCatalog.js
+│       ├── components/              # boxOverlay.js (hover vàng), detectionLedger.js, opticalCurtain.js, histogramChart.js
+│       ├── features/                # detectPage.js, pipelinePage.js, catalogPage.js, modelsPage.js, dashcamPage.js
+│       ├── core/                    # appState.js, router.js, runner.js
 │       ├── lib/apiClient.js
 │       └── styles/
 ├── scripts/
+│   ├── __init__.py
 │   ├── download_dataset.py          # Tải dataset Kaggle maitam/vietnamese-traffic-signs
 │   ├── preprocessing_yolo.py        # Tiền xử lý Bilateral + LAB-CLAHE + Resize/Pad (mặc định 800px)
 │   ├── train_yolo.py                # Huấn luyện YOLOv8 an toàn cho biển báo (fliplr=0, erasing=0)
-│   └── detect_yolo.py               # Nhận diện CLI cho 1 ảnh tĩnh hoặc thư mục ảnh tĩnh
+│   ├── detect_yolo.py               # Nhận diện CLI cho 1 ảnh tĩnh hoặc thư mục ảnh tĩnh
+│   ├── build_datasets.py            # CLI dữ liệu: official82, clean-ext, qcvn-library, value-templates, cls
+│   ├── train_models.py              # CLI train: detector, clean-ext, classifier
+│   ├── evaluate.py                  # CLI đánh giá: detector, classifier-real, crop-enhance, benchmark
+│   ├── real_eval.py                 # CLI ảnh thật: propose, review, run, crossroute, hardcase
+│   └── _impl/                       # Module thân các CLI (không phải entry point)
 └── run_demo.bat
 ```
 
@@ -104,6 +111,33 @@ Mở trình duyệt tại `http://127.0.0.1:5050` — tải ảnh tĩnh từ má
 .\.venv\Scripts\python.exe scripts\detect_yolo.py --model backend\models\best.pt --source path\to\image.jpg --save-dir outputs
 ```
 
+### CLI dữ liệu, huấn luyện và đánh giá
+
+```powershell
+# Xem danh sách lệnh
+.\.venv\Scripts\python.exe scripts\build_datasets.py --help
+.\.venv\Scripts\python.exe scripts\train_models.py --help
+.\.venv\Scripts\python.exe scripts\evaluate.py --help
+.\.venv\Scripts\python.exe scripts\real_eval.py --help
+
+# Dữ liệu
+.\.venv\Scripts\python.exe scripts\build_datasets.py qcvn-library
+.\.venv\Scripts\python.exe scripts\build_datasets.py value-templates
+.\.venv\Scripts\python.exe scripts\build_datasets.py cls
+.\.venv\Scripts\python.exe scripts\build_datasets.py clean-ext
+
+# Huấn luyện
+.\.venv\Scripts\python.exe scripts\train_models.py detector
+.\.venv\Scripts\python.exe scripts\train_models.py clean-ext
+.\.venv\Scripts\python.exe scripts\train_models.py classifier
+
+# Đánh giá
+.\.venv\Scripts\python.exe scripts\evaluate.py detector
+.\.venv\Scripts\python.exe scripts\evaluate.py classifier-real
+.\.venv\Scripts\python.exe scripts\evaluate.py benchmark
+.\.venv\Scripts\python.exe scripts\real_eval.py run
+```
+
 ---
 
 ## 5. Đặc tả RESTful API v1
@@ -120,11 +154,14 @@ Mở trình duyệt tại `http://127.0.0.1:5050` — tải ảnh tĩnh từ má
 ## 6. Kiểm thử tự động
 
 ```powershell
+.\.venv\Scripts\python.exe backend\tests\test_postprocessing.py
+.\.venv\Scripts\python.exe backend\tests\test_sign_segmentation.py
+.\.venv\Scripts\python.exe backend\tests\test_recognition_cases.py
 .\.venv\Scripts\python.exe backend\tests\test_vision_api.py
 ```
 
 Bộ kiểm thử xác nhận:
-- Endpoint `/api/v1/dashcam` đã bị xóa (`404`) và hệ thống chạy phạm vi `static-image`.
-- Ánh xạ chính xác 100% toàn bộ 52 lớp trong `backend/models/best.pt` sang mã QCVN 41:2019 (không còn lỗi `P.130 → P.122`).
+- Ánh xạ chính xác 100% toàn bộ 82 lớp trong `backend/models/best.pt` và bộ phân loại tầng 2 `backend/models/best_cls257.pt` sang mã QCVN 41:2019.
+- Nhận dạng đúng các ca trọng điểm: cụm nhiều biển, biển giá trị số (`20 km/h`, `100 km/h`, `3,3m`, `10t`), biển phụ khung giờ/địa danh OCR và biển cận cảnh (`I.408`).
 - Không phát sinh nhận diện giả (0 false positives) trên ảnh nhiễu màu đỏ/xanh/vàng không phải biển báo.
 - Đạt `12/12` biển báo trên 6 cảnh mẫu QCVN ở chế độ OpenCV baseline.
