@@ -234,3 +234,6 @@ __marimo__/
 /.agents/
 /.codex/
 /.impeccable/
+
+outputs/
+backend/models/pretrained/
