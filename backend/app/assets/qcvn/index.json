@@ -361,13 +361,13 @@
   },
   "P.138": {
     "code": "P.138",
-    "name": "Cấm rẽ đi thẳng, rẽ trái",
+    "name": "Cấm đi thẳng và rẽ trái",
     "category": "prohibitory",
     "file": "P.138.png"
   },
   "P.139": {
     "code": "P.139",
-    "name": "Cấm rẽ đi thẳng, rẽ phải",
+    "name": "Cấm đi thẳng và rẽ phải",
     "category": "prohibitory",
     "file": "P.139.png"
   },

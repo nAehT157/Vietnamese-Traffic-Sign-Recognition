@@ -83,6 +83,31 @@ def _central_white_blobs(img: np.ndarray, contour: np.ndarray) -> tuple[int, flo
 
 class StopVerifier:
     def verify(self, roi_bgr: np.ndarray) -> dict | None:
+        """Verify STOP, retrying progressively tighter centre crops.
+
+        Tilted STOP boxes often include a barrier bar or painted post touching
+        the octagon.  The full crop can then fail the contour test even though
+        the sign itself is a textbook STOP.
+        """
+        if roi_bgr is None or roi_bgr.size == 0:
+            return None
+        best = None
+        for margin in (0.0, 0.06, 0.10, 0.14, 0.18):
+            h, w = roi_bgr.shape[:2]
+            mx, my = int(margin * w), int(margin * h)
+            core = roi_bgr[my:h - my, mx:w - mx]
+            if core.size == 0 or min(core.shape[:2]) < MIN_SIDE:
+                continue
+            result = self._verify_once(core)
+            if result is None:
+                continue
+            if best is None or float(result["score"]) > float(best["score"]):
+                best = result
+            if best is not None and float(best["score"]) >= 0.85:
+                break
+        return best
+
+    def _verify_once(self, roi_bgr: np.ndarray) -> dict | None:
         if roi_bgr is None or roi_bgr.size == 0:
             return None
         h, w = roi_bgr.shape[:2]

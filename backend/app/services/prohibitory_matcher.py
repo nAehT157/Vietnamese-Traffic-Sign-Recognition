@@ -23,6 +23,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from app.services.face_evidence import inspect_face
+
 ASSET_DIR = Path(__file__).resolve().parents[1] / "assets" / "qcvn"
 INDEX = ASSET_DIR / "index.json"
 SIZE = 128
@@ -133,6 +135,18 @@ class ProhibitoryMatcher:
                 total = q_sum[idx] + float(np.count_nonzero(t_flat))
                 color += (2.0 * inter / max(1.0, total)) * (0.35, 0.20, 0.30, 0.15)[idx]
             scores[code] = 0.55 * corr + 0.45 * color
+
+        # P.136/P.138/P.139 share a nearly identical ring and up-arrow.
+        # A horizontal branch detected inside the ring is the only reliable
+        # difference; use it to rerank instead of letting corr pick P.136.
+        face = inspect_face(roi_bgr)
+        if face.symbol in ("P.138", "P.139") and scores:
+            best_before_code = max(scores, key=scores.get)
+            best_before = scores[best_before_code]
+            # Only arbitrate within the straight-arrow family. A left/right
+            # diagonal arrow (P.123a, P.124a…) must not be promoted to P.138.
+            if best_before_code in ("P.136", "P.138", "P.139") and scores.get(face.symbol, 0.0) >= 0.35:
+                scores[face.symbol] = max(scores[face.symbol], best_before + 0.02)
 
         ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
         if not ranked:

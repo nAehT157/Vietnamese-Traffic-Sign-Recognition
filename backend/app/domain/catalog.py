@@ -1,5 +1,5 @@
 """
-Catalog of Vietnamese Traffic Signs (QCVN 41:2019/BGTVT) and exact 52-class mapping
+Catalog of Vietnamese Traffic Signs (QCVN 41:2019/BGTVT) with 52/82-class mapping
 aligned with Vietnamese Traffic Signs Dataset (Kaggle: maitam/vietnamese-traffic-signs v8).
 """
 
@@ -268,8 +268,8 @@ def _norm(text: str) -> str:
 
 # ---------------------------------------------------------------------------
 # Complete QCVN 41:2019 template library (257 codes).  This is the single
-# source of truth for the second-stage 257-class classifier and for every raw
-# QCVN code emitted by that classifier (P.104, I.408, W.246c, …).
+# source of truth for the second-stage 344-class classifier (QCVN257 family
+# + background) and for every raw QCVN code it emits (P.104, I.408, W.246c, …).
 # ---------------------------------------------------------------------------
 _QCVN_INDEX_PATH = Path(__file__).resolve().parents[1] / "assets" / "qcvn" / "index.json"
 
@@ -380,12 +380,12 @@ _DATASET_52_DEFINITIONS: list[dict[str, Any]] = [
     {"label": "Xe tải và xe công*", "code": "R.412b", "category": "mandatory", "geometry": "square", "name_en": "Trucks and Container Lane", "action_vi": "Làn đường quy định cho xe tải và xe container lưu thông."},
     {"label": "Cấm mô tô và xe máy", "code": "P.111a", "category": "prohibitory", "geometry": "circle", "name_en": "No Mopeds and Motorcycles", "action_vi": "Cấm xe gắn máy và mô tô đi qua đoạn đường đặt biển."},
     {"label": "Chỉ dành cho xe tải*", "code": "R.412f", "category": "mandatory", "geometry": "square", "name_en": "Trucks Lane Only", "action_vi": "Làn đường dành riêng cho xe ô tô tải; các phương tiện khác không đi vào."},
-    {"label": "Đường có camera giám sát", "code": "I.448", "category": "informatory", "geometry": "square", "name_en": "Traffic Camera Surveillance", "action_vi": "Tuyến đường có hệ thống camera giám sát giao thông và phạt nguội tự động."},
+    {"label": "Đường có camera giám sát", "code": "CLS-11", "category": "informatory", "geometry": "square", "name_en": "Traffic Camera Surveillance", "action_vi": "Tuyến đường có hệ thống camera giám sát giao thông và phạt nguội tự động."},
     {"label": "Cấm rẽ phải", "code": "P.123b", "template_code": "P.123b", "category": "prohibitory", "geometry": "circle", "name_en": "No Right Turn", "action_vi": "Cấm các loại xe rẽ sang phía phải tại nơi đường giao nhau."},
     {"label": "Nhiều chỗ ngoặt nguy hiểm liên tiếp, chỗ đầu tiên sang phải", "code": "W.202b", "category": "warning", "geometry": "triangle", "name_en": "Double Dangerous Curve (First Right)", "action_vi": "Đoạn đường có nhiều khúc cua gấp liên tiếp, khúc đầu vòng sang phải; giảm tốc độ."},
     {"label": "Cấm xe sơ-mi rơ-moóc", "code": "P.106c", "category": "prohibitory", "geometry": "circle", "name_en": "No Semi-Trailers", "action_vi": "Cấm xe ô tô đầu kéo kéo sơ-mi rơ-moóc lưu thông qua đoạn đường này."},
-    {"label": "Cấm rẽ trái và phải", "code": "P.123c", "category": "prohibitory", "geometry": "circle", "name_en": "No Left or Right Turn", "action_vi": "Cấm các loại xe rẽ trái và rẽ phải tại nút giao (chỉ được đi thẳng nếu không có biển khác)."},
-    {"label": "Cấm đi thẳng và rẽ phải", "code": "P.138", "category": "prohibitory", "geometry": "circle", "name_en": "No Straight Ahead or Right Turn", "action_vi": "Cấm các loại xe đi thẳng và rẽ phải tại vị trí đặt biển."},
+    {"label": "Cấm rẽ trái và phải", "code": "P.137", "category": "prohibitory", "geometry": "circle", "name_en": "No Left or Right Turn", "action_vi": "Cấm các loại xe rẽ trái và rẽ phải tại nút giao (chỉ được đi thẳng nếu không có biển khác)."},
+    {"label": "Cấm đi thẳng và rẽ phải", "code": "P.139", "category": "prohibitory", "geometry": "circle", "name_en": "No Straight Ahead or Right Turn", "action_vi": "Cấm các loại xe đi thẳng và rẽ phải tại vị trí đặt biển."},
     {"label": "Đường giao nhau (ngã ba bên trái)", "code": "W.207c", "category": "warning", "geometry": "triangle", "name_en": "Side Road Left Ahead", "action_vi": "Chú ý quan sát phương tiện từ nhánh đường không ưu tiên bên trái nhập vào."},
     {"label": "Giới hạn tốc độ (50km/h)", "code": "P.127-50", "template_code": "P.127-50", "category": "prohibitory", "geometry": "circle", "name_en": "Maximum Speed Limit 50 km/h", "action_vi": "Cấm các xe cơ giới chạy vượt quá tốc độ tối đa 50\u00a0km/h trên đoạn đường này."},
     {"label": "Giới hạn tốc độ (60km/h)", "code": "P.127-60", "template_code": "P.127-60", "category": "prohibitory", "geometry": "circle", "name_en": "Maximum Speed Limit 60 km/h", "action_vi": "Cấm các xe cơ giới chạy vượt quá tốc độ tối đa 60\u00a0km/h trên đoạn đường này."},
@@ -423,7 +423,7 @@ for _entry in _DATASET_52_DEFINITIONS:
 # Complete mapping of the remaining 82-class detector labels (best.pt).
 # `setdefault` keeps the curated 52-class definitions above authoritative.
 _BEST82_EXTRA_ROWS: list[tuple[str, str, str, str, str]] = [
-    ("Đi về bên phải", "R.301h", "mandatory", "circle", "Keep Right"),
+    ("Đi về bên phải", "R.302a", "mandatory", "circle", "Keep Right"),
     ("Giới hạn tốc độ 40km/h", "P.127-40", "prohibitory", "circle", "Speed Limit 40"),
     ("Cấm xe tải và buýt", "P.107", "prohibitory", "circle", "No Buses and Trucks"),
     ("Cảnh báo giới hạn chiều cao", "W.239b", "warning", "triangle", "Height Restriction Ahead"),
@@ -459,7 +459,7 @@ _BEST82_EXTRA_ROWS: list[tuple[str, str, str, str, str]] = [
     ("Cảnh báo Khu vực có trẻ em", "W.225", "warning", "triangle", "Children Ahead"),
     ("Cảnh báo Người đi bộ cắt ngang", "W.224", "warning", "triangle", "Pedestrian Crossing Ahead"),
     ("Hết tất cả các lệnh cấm", "DP.135", "prohibitory", "circle", "End of All Prohibitions"),
-    ("Đi về bên trái", "R.301i", "mandatory", "circle", "Keep Left"),
+    ("Đi về bên trái", "R.302b", "mandatory", "circle", "Keep Left"),
     ("Công trường đang thi công", "W.227", "warning", "triangle", "Roadworks Ahead"),
     ("Rẽ trái", "R.301e", "mandatory", "circle", "Turn Left Only"),
     ("Rẽ phải", "R.301d", "mandatory", "circle", "Turn Right Only"),
@@ -506,8 +506,17 @@ for _label, _code, _category, _geometry, _name_en in _BEST82_EXTRA_ROWS:
         "visual_cue": SIGN_CATEGORIES[_category]["shape_vi"],
     }
 
+# The 82-class Kaggle dataset contains real traffic-light heads ("Đèn xanh",
+# "Đèn đỏ"), not QCVN warning signs.  Keep the labels resolvable (the mapping
+# coverage test needs all 82 classes) but mark them so the detector silently
+# drops their boxes instead of drawing W.209 around street lights.
+for _non_sign_label in ("Đèn xanh", "Đèn đỏ"):
+    _non_sign_rec = YOLO_LABEL_LOOKUP.get(_norm(_non_sign_label))
+    if _non_sign_rec is not None:
+        _non_sign_rec["non_sign"] = True
+
 # Explicit speed-limit catalog: every P.127-XX value used by the 82-class
-# detector and the 257-class classifier must resolve by code and by the common
+# detector and the 344-class classifier must resolve by code and by the common
 # Vietnamese label variants ("Giới hạn tốc độ 100km/h", "... (100km/h)", ...).
 SPEED_LIMIT_VALUES: tuple[int, ...] = (
     10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100, 110, 120,
@@ -580,6 +589,17 @@ for _code, _meta in _SUPPLEMENTAL_QCVN_META.items():
     YOLO_LABEL_LOOKUP.setdefault(_norm(_code), _rec)
     YOLO_LABEL_LOOKUP.setdefault(_norm(str(_meta["name"])), _rec)
 
+# A detector label with no equivalent in the local reference library must
+# never show the unrelated I.448 escape-lane pictogram.
+_camera = YOLO_LABEL_LOOKUP[_norm("Đường có camera giám sát")]
+_camera.update(template_code="", unconfirmed_mapping=True)
+YOLO_LABEL_LOOKUP[_norm("CLS-11")] = _camera
+for _direction, _sign_code in (("trái", "P.138"), ("phải", "P.139")):
+    _name = f"Cấm đi thẳng và rẽ {_direction}"
+    _record = YOLO_LABEL_LOOKUP[_norm(_sign_code)]
+    _record.update(name_vi=_name, action_vi=_name + ".")
+    YOLO_LABEL_LOOKUP[_norm(_name)] = _record
+
 # Exact aliases for COCO stop sign (never triggers on "Cấm dừng và đỗ xe")
 for _stop_alias in ("stop sign", "dừng lại", "dừng lại (stop)"):
     YOLO_LABEL_LOOKUP[_norm(_stop_alias)] = YOLO_LABEL_LOOKUP[_norm("P.122")]
@@ -623,7 +643,7 @@ DATASET_METADATA: dict[str, Any] = {
     "evaluation_protocol": [
         {
             "stage": "Mô hình đề xuất — Ultralytics YOLOv8 + Tiền xử lý Bilateral-CLAHE + Agnostic NMS",
-            "method": "Suy luận trực tiếp 52 lớp biển báo Việt Nam, ánh xạ chính xác 1-1 mã QCVN 41:2019, lọc chồng lấn đa lớp",
+            "method": "Suy luận trực tiếp 82 lớp biển báo Việt Nam, ánh xạ chính xác 1-1 mã QCVN 41:2019, lọc chồng lấn đa lớp",
             "metrics_scope": "mAP@0.5, mAP@0.5:0.95, Precision, Recall (nạp từ backend/models/metrics.json) & độ trễ thực thi trên ảnh tĩnh",
             "status": "active",
         },
@@ -635,7 +655,7 @@ DATASET_METADATA: dict[str, Any] = {
         },
         {
             "stage": "Chế độ Hybrid — YOLO chính + Bổ sung OpenCV lọc chặt",
-            "method": "Ưu tiên kết quả YOLO 52 lớp; chỉ bổ sung vùng chưa phủ khi khớp mẫu QCVN rất cao (chống báo giả nền đường)",
+            "method": "Ưu tiên kết quả YOLO 82 lớp; chỉ bổ sung vùng chưa phủ khi khớp mẫu QCVN rất cao (chống báo giả nền đường)",
             "metrics_scope": "So sánh đối chứng trực tiếp giữa YOLO thuần, OpenCV cổ điển và Hybrid ngay trên từng ảnh tĩnh",
             "status": "active",
         },

@@ -15,7 +15,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from app.services.sign_segmentation import enhance_sign, locate_sign, warp_sign
+from app.services.sign_segmentation import enhance_sign, letterbox_square, locate_sign, warp_sign
 
 SIZE = 224
 MARGIN = 1.35
@@ -44,7 +44,7 @@ def normalize_sign(
     fill = float(min(0.95, max(0.55, 1.0 / max(1.01, margin))))
     geo = locate_sign(roi_bgr)
     if geo is None:
-        fallback = cv2.resize(roi_bgr, (size, size), interpolation=cv2.INTER_AREA)
+        fallback = letterbox_square(roi_bgr, size)
         return {
             "image": enhance_sign(fallback, strength="light"),
             "shape": "other",

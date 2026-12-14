@@ -39,15 +39,32 @@ MIN_SOLIDITY = 0.48
 
 # Ngưỡng HSV dùng chung cho cả pipeline (đỏ wrap 2 phía).
 # Vàng thu hẹp H≤34 để không nuốt lá cây; xanh thu hẹp ≥92 và S≥70 để bỏ bầu trời.
+# Xanh lá cao tốc dùng S≥68 để tách biển phản quang khỏi tán cây tối/xỉn màu.
 _RED_LO = ((0, 60, 40), (13, 255, 255))
 _RED_HI = ((160, 60, 40), (180, 255, 255))
 _BLUE = ((92, 70, 45), (132, 255, 255))
 _YELLOW = ((15, 75, 55), (34, 255, 255))
+_GREEN = ((38, 68, 40), (88, 255, 255))
 
 
 def _odd(value: int) -> int:
     value = max(3, int(value))
     return value if value % 2 == 1 else value + 1
+
+
+def letterbox_square(bgr: np.ndarray, size: int) -> np.ndarray:
+    """Resize preserving aspect ratio and pad with edge pixels to ``size``."""
+    if bgr is None or bgr.size == 0:
+        return np.zeros((size, size, 3), np.uint8)
+    h, w = bgr.shape[:2]
+    scale = min(size / float(max(1, w)), size / float(max(1, h)))
+    nw, nh = max(1, min(size, int(round(w * scale)))), max(1, min(size, int(round(h * scale))))
+    resized = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_AREA)
+    top, bottom = (size - nh) // 2, size - nh - (size - nh) // 2
+    left, right = (size - nw) // 2, size - nw - (size - nw) // 2
+    return cv2.copyMakeBorder(
+        resized, top, bottom, left, right, cv2.BORDER_REPLICATE
+    )
 
 
 def color_mask(bgr: np.ndarray) -> np.ndarray:
@@ -61,7 +78,8 @@ def color_mask(bgr: np.ndarray) -> np.ndarray:
     )
     blue = cv2.inRange(hsv, np.array(_BLUE[0]), np.array(_BLUE[1]))
     yellow = cv2.inRange(hsv, np.array(_YELLOW[0]), np.array(_YELLOW[1]))
-    mask = cv2.bitwise_or(cv2.bitwise_or(red, blue), yellow)
+    green = cv2.inRange(hsv, np.array(_GREEN[0]), np.array(_GREEN[1]))
+    mask = cv2.bitwise_or(cv2.bitwise_or(red, blue), cv2.bitwise_or(yellow, green))
 
     h, w = mask.shape[:2]
     k = _odd(max(3, int(round(min(h, w) * 0.02))))
@@ -614,7 +632,7 @@ def segment_and_enhance(
 
     geo = locate_sign(bgr, prior_box=prior_box)
     if geo is None:
-        fallback = cv2.resize(bgr, (size, size), interpolation=cv2.INTER_AREA)
+        fallback = letterbox_square(bgr, size)
         return {
             "image": enhance_sign(fallback, strength="light"),
             "found": False,
@@ -622,9 +640,32 @@ def segment_and_enhance(
             "bbox": (0, 0, bgr.shape[1], bgr.shape[0]),
             "coverage": 0.0,
             "method": "fallback",
+            "usable": False,
+            "quality": {"usable": False, "coverage": 0.0, "solidity": 0.0},
         }
 
     warped = warp_sign(bgr, geo["quad"], size=size, fill=fill)
+    bh, bw = bgr.shape[:2]
+    bx1, by1, bx2, by2 = geo["bbox"]
+    cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+    center_offset = math.hypot(
+        (cx - bw / 2.0) / max(1.0, bw / 2.0),
+        (cy - bh / 2.0) / max(1.0, bh / 2.0),
+    )
+    edge_touch = sum(
+        1 for v, limit in ((bx1, 2), (by1, 2), (bw - bx2, 2), (bh - by2, 2))
+        if v <= limit
+    )
+    coverage = float(geo["coverage"])
+    solidity = float(geo["solidity"])
+    usable = bool(
+        coverage >= 0.08
+        and coverage <= 0.95
+        and solidity >= 0.55
+        and (bx2 - bx1) >= 12
+        and (by2 - by1) >= 12
+        and float(warped.std()) >= 4.0
+    )
     return {
         "image": enhance_sign(warped, strength=strength),
         "found": True,
@@ -634,4 +675,15 @@ def segment_and_enhance(
         "method": geo["method"],
         "score": geo["score"],
         "solidity": geo["solidity"],
+        "quad": geo["quad"].tolist(),
+        "mask": geo["mask"],
+        "usable": usable,
+        "quality": {
+            "center_offset": round(float(center_offset), 3),
+            "edge_touch": edge_touch,
+            "coverage": round(coverage, 4),
+            "solidity": round(solidity, 4),
+            "sharpness": round(float(cv2.Laplacian(warped, cv2.CV_64F).var()), 1),
+            "usable": usable,
+        },
     }

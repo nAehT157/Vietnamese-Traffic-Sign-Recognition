@@ -1,15 +1,70 @@
 {
-  "model_name": "yolov8s.pt",
-  "epochs": 100,
-  "imgsz": 800,
-  "batch": 4,
-  "workers": 2,
-  "fliplr": 0.0,
-  "erasing": 0.0,
-  "cos_lr": true,
-  "resumed_from": null,
-  "precision": 0.9606,
-  "recall": 0.9785,
-  "map50": 0.9912,
-  "map50_95": 0.7784
+  "schema_version": 2,
+  "model": {
+    "name": "YOLOv8s 82 lớp (checkpoint chính thức)",
+    "checkpoint": "backend/models/best.pt",
+    "sha256": "A57EA692A4530A3047D85413E9339B30DC826E19E5BECBDEFCB9D7D9FCAE94EC",
+    "classes": 82,
+    "classifier": {
+      "name": "QCVN257 classifier",
+      "checkpoint": "backend/models/best_cls257.pt",
+      "sha256": "89DF06D9F950F9DC1A38815201D1742341215C0B7E4D662B57514C5F511CF1D6",
+      "classes": 344
+    }
+  },
+  "evaluation": {
+    "source": "preprocessing_output/compare_models_final_review_v2.json",
+    "report_generated_at": "2026-12-13T21:31:11",
+    "dataset": "official82/test",
+    "split": "test",
+    "images": 581,
+    "labels": 581,
+    "gt_boxes": 1712,
+    "classes_with_gt": 41,
+    "total_classes": 82,
+    "imgsz": 640,
+    "batch": 8,
+    "nms_iou": 0.7,
+    "ap_conf": 0.001,
+    "upload_conf": 0.45,
+    "agnostic_nms": true,
+    "device": "cpu",
+    "precision": 0.9048,
+    "recall": 0.886,
+    "map50": 0.9126,
+    "map50_95": 0.6906,
+    "note": "Detector-only benchmark trên official82/test. AP/mAP dùng conf 0.001; NMS IoU 0.7. Không phải điểm của pipeline upload đầy đủ (classifier, fallback, tiling).",
+    "upload_threshold": {
+      "conf": 0.45,
+      "nms_iou": 0.7,
+      "precision": 0.9229,
+      "recall": 0.886,
+      "map50": 0.8763,
+      "map50_95": 0.6676,
+      "gt_boxes": 1712,
+      "predictions": 1670,
+      "missed_total": 174,
+      "missed_no_detection": 150,
+      "wrong_class": 24,
+      "note": "Detector-only val tại conf 0.45, NMS IoU 0.7; không gồm classifier tầng 2, fallback hay tiling của pipeline upload."
+    }
+  },
+  "training": {
+    "source": "backend/models/metrics_backup_old.json",
+    "metadata_verified_against_checkpoint": false,
+    "model_name": "yolov8s.pt",
+    "epochs": 100,
+    "imgsz": 800,
+    "batch": 4,
+    "workers": 2,
+    "fliplr": 0.0,
+    "erasing": 0.0,
+    "cos_lr": true,
+    "resumed_from": null,
+    "note": "Cấu hình huấn luyện cũ, giữ để đối chiếu. Các chỉ số 0.9912/0.7784 trong bản ghi cũ là validation trong lúc train, không phải điểm official82/test và không được hiển thị như metrics chính thức."
+  },
+  "legacy": {
+    "path": "backend/models/metrics_backup_old.json",
+    "reason": "Bản ghi cũ có mAP50 0.9912 không cùng nguồn với checkpoint/đánh giá chính thức; giữ nguyên để đối chiếu, không dùng trong giao diện."
+  }
 }

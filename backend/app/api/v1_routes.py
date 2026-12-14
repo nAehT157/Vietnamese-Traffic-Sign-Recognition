@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import numpy as np
 from flask import Blueprint, current_app, jsonify, request
 from werkzeug.utils import secure_filename
 
-from app.core.config import MODELS_DIR
+from app.core.config import MODELS_DIR, PROJECT_ROOT
 from app.domain.catalog import DATASET_METADATA, SIGN_CATEGORIES, TRAFFIC_SIGNS
 from app.services.sample_scenes import SAMPLE_SCENES, render_sample_scene
 from app.services.vision_engine import TrafficSignVisionEngine, encode_jpeg_data_url
@@ -21,6 +22,97 @@ api_v1 = Blueprint("api_v1", __name__, url_prefix="/api/v1")
 
 def _get_engine() -> TrafficSignVisionEngine:
     return current_app.config["VISION_ENGINE"]
+
+
+_SHA256_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _sha256_file(path: Path) -> str | None:
+    """SHA256 with an mtime/size cache; returns None when the file is absent."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    cached = _SHA256_CACHE.get(key)
+    if cached:
+        return cached
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    value = digest.hexdigest()
+    _SHA256_CACHE[key] = value
+    return value
+
+
+def _resolve_model_path(raw: str | None) -> Path | None:
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path
+
+
+def _load_trained_metrics(eng: TrafficSignVisionEngine) -> tuple[dict | None, dict]:
+    """Load metrics.json only when it belongs to the checkpoint actually loaded.
+
+    A metrics file without a checkpoint hash, or with a different hash, is not
+    evidence for the active model.  The old 99.12% file is kept on disk for
+    reference but is never returned as current model metrics.
+    """
+    metrics_path = MODELS_DIR / "metrics.json"
+    status: dict = {
+        "path": str(metrics_path),
+        "state": "missing",
+        "message": "Chưa có backend/models/metrics.json.",
+        "expected_sha256": None,
+        "actual_sha256": None,
+    }
+    if not metrics_path.is_file():
+        return None, status
+
+    try:
+        payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        status.update(state="invalid", message=f"metrics.json không đọc được: {exc}")
+        return None, status
+
+    model = payload.get("model") if isinstance(payload, dict) else None
+    evaluation = payload.get("evaluation") if isinstance(payload, dict) else None
+    if not isinstance(model, dict) or not isinstance(evaluation, dict):
+        status.update(
+            state="legacy",
+            message="metrics.json thuộc schema cũ, không có khối model/evaluation; không hiển thị.",
+        )
+        return None, status
+
+    expected = str(model.get("sha256") or "").strip().lower()
+    actual_path = _resolve_model_path(eng.yolo_model_path) or (MODELS_DIR / "best.pt")
+    actual = (_sha256_file(actual_path) or "").lower()
+    status["expected_sha256"] = expected or None
+    status["actual_sha256"] = actual or None
+    status["checkpoint"] = str(actual_path)
+
+    if not expected:
+        status.update(
+            state="unverified",
+            message="metrics.json thiếu SHA256 checkpoint; không dùng để hiển thị điểm.",
+        )
+        return None, status
+    if actual != expected:
+        status.update(
+            state="mismatch",
+            message="SHA256 checkpoint đang nạp không khớp metrics.json; không hiển thị điểm.",
+        )
+        return None, status
+
+    status.update(state="ok", message="metrics.json khớp SHA256 checkpoint đang nạp.")
+    return payload, status
 
 
 def _decode_request_image() -> tuple[np.ndarray | None, dict]:
@@ -69,9 +161,12 @@ def health():
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_model_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
+        "detector_device": eng._yolo_device,
         "classifier_loaded": eng.cls_model is not None,
         "classifier_model_path": eng.cls_model_path,
         "classifier_num_classes": eng.get_classifier_num_classes(),
+        "classifier_device": eng._cls_device,
+        "inference_errors": list(eng._inference_errors),
     })
 
 
@@ -103,13 +198,7 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
         eng._cached_catalog = catalog_items
         eng._cached_init_bgr = init_bgr
 
-    metrics_path = MODELS_DIR / "metrics.json"
-    trained_metrics = None
-    if metrics_path.exists():
-        try:
-            trained_metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-        except Exception:
-            trained_metrics = None
+    trained_metrics, metrics_status = _load_trained_metrics(eng)
 
     # Initial specimen is a synthetic QCVN graphic scene -> use hybrid (strict OpenCV fallback)
     # so the initial demo plate always shows accurate detections cleanly, while uploaded real photos default to YOLO.
@@ -126,11 +215,14 @@ def build_bootstrap_payload(eng: TrafficSignVisionEngine) -> dict:
         "yolo_loaded": eng.yolo_model is not None,
         "yolo_path": eng.yolo_model_path,
         "yolo_num_classes": eng.get_yolo_num_classes(),
+        "detector_device": eng._yolo_device,
         "classifier_loaded": eng.cls_model is not None,
         "classifier_path": eng.cls_model_path,
         "classifier_num_classes": eng.get_classifier_num_classes(),
+        "classifier_device": eng._cls_device,
         "available_models": eng.list_available_models(),
         "trained_metrics": trained_metrics,
+        "trained_metrics_status": metrics_status,
         "initial_result": initial_result,
     }
 

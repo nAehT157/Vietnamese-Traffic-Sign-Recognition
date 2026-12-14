@@ -21,7 +21,7 @@ from app.domain.catalog import SIGN_BY_CODE, resolve_yolo_label
 _CLASS_ROWS: list[tuple[str, str | None, str]] = [
     # ---------- 82 lớp external_train ----------
     ("Cấm đi ngược chiều", "P.102", "prohibitory"),
-    ("Đi về bên phải", "R.301h", "mandatory"),
+    ("Đi về bên phải", "R.302a", "mandatory"),
     ("Giới hạn tốc độ 40km/h", "P.127-40", "prohibitory"),
     ("Cấm xe tải và buýt", None, "prohibitory"),
     ("Cấm xe tải", "P.106a", "prohibitory"),
@@ -42,7 +42,7 @@ _CLASS_ROWS: list[tuple[str, str | None, str]] = [
     ("Cấm quay đầu", "P.124a", "prohibitory"),
     ("Cấm quay đầu và rẽ trái", None, "prohibitory"),
     ("Cấm quay đầu và rẽ phải", None, "prohibitory"),
-    ("Giao nhau với đèn giao thông", "W.208", "warning"),
+    ("Giao nhau với đèn giao thông", "W.209", "warning"),
     ("Cấm dừng, đỗ xe", "P.130", "prohibitory"),
     ("Cấm đỗ xe", "P.131a", "prohibitory"),
     ("Cấm đi thẳng và rẽ phải", None, "prohibitory"),
@@ -54,9 +54,9 @@ _CLASS_ROWS: list[tuple[str, str | None, str]] = [
     ("Cấm xe máy rẻ phải", None, "prohibitory"),
     ("Giao nhau với đường ưu tiên", None, "warning"),
     ("Đường dành cho người đi bộ", None, "mandatory"),
-    ("Đường hẹp bên trái", "W.203a", "warning"),
-    ("Đường hẹp bên phải", "W.203b", "warning"),
-    ("Đường hẹp hai bên", "W.203c", "warning"),
+    ("Đường hẹp bên trái", "W.203b", "warning"),
+    ("Đường hẹp bên phải", "W.203c", "warning"),
+    ("Đường hẹp hai bên", "W.203a", "warning"),
     ("Cấm xe hai và ba bánh", None, "prohibitory"),
     ("Đoạn đường có gờ giảm tốc", None, "warning"),
     ("Giới hạn tốc độ 50km/h", "P.127-50", "prohibitory"),
@@ -69,7 +69,7 @@ _CLASS_ROWS: list[tuple[str, str | None, str]] = [
     ("Cảnh báo Khu vực có trẻ em", "W.225", "warning"),
     ("Cảnh báo Người đi bộ cắt ngang", "W.224", "warning"),
     ("Hết tất cả các lệnh cấm", "DP.135", "prohibitory"),
-    ("Đi về bên trái", "R.301i", "mandatory"),
+    ("Đi về bên trái", "R.302b", "mandatory"),
     ("Công trường đang thi công", "W.227", "warning"),
     ("Đường một chiều", None, "informatory"),
     ("Rẽ trái", "R.301e", "mandatory"),
@@ -105,7 +105,7 @@ _CLASS_ROWS: list[tuple[str, str | None, str]] = [
     # ---------- 52 lớp Kaggle + external ----------
     ("Đường người đi bộ cắt ngang", "W.224", "warning"),
     ("Đường giao nhau (ngã ba bên phải)", None, "warning"),
-    ("Phải đi vòng sang bên phải", "R.301h", "mandatory"),
+    ("Phải đi vòng sang bên phải", "R.302a", "mandatory"),
     ("Giao nhau với đường đồng cấp", "W.205a", "warning"),
     ("Chỗ ngoặt nguy hiểm vòng bên trái", "W.202a", "warning"),
     ("Bến xe buýt", None, "informatory"),
@@ -114,13 +114,13 @@ _CLASS_ROWS: list[tuple[str, str | None, str]] = [
     ("Chỗ quay xe", None, "informatory"),
     ("Biển gộp làn đường theo phương tiện", None, "informatory"),
     ("Đi chậm", None, "warning"),
-    ("Đường bị thu hẹp về phía phải", "W.203b", "warning"),
+    ("Đường bị thu hẹp về phía phải", "W.203c", "warning"),
     ("Giới hạn chiều cao", "P.117", "prohibitory"),
     ("Cấm quay đầu", "P.124a", "prohibitory"),
     ("Cấm ô tô khách và ô tô tải", "P.105", "prohibitory"),
     ("Cấm rẽ phải và quay đầu", None, "prohibitory"),
     ("Cấm ô tô", "P.103a", "prohibitory"),
-    ("Đường bị thu hẹp về phía trái", "W.203a", "warning"),
+    ("Đường bị thu hẹp về phía trái", "W.203b", "warning"),
     ("Gồ giảm tốc phía trước", None, "warning"),
     ("Cấm xe hai và ba bánh", None, "prohibitory"),
     ("Kiểm tra", None, "informatory"),
@@ -308,10 +308,11 @@ def resolve_class(raw_name: str, class_id: int) -> dict:
     key = normalize_name(raw_name)
     resolved = resolve_yolo_label(raw_name)
     if resolved is not None:
+        mapped = not (resolved.get("unconfirmed_mapping") or resolved.get("non_sign"))
         return {
             **resolved,
-            "verified": True,
-            "mapped": True,
+            "verified": mapped,
+            "mapped": mapped,
             "model_name": raw_name,
             "model_class_id": class_id,
             "note": "",
