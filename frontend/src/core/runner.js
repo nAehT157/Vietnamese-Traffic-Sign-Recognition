@@ -8,6 +8,7 @@ import {
   getState,
   resetImageParams,
   setError,
+  setParams,
   setResult,
   setRunning,
   setSource,
@@ -36,6 +37,8 @@ export function selectScene(scene, { run = true } = {}) {
     objectUrl: "",
     origin: "scene",
   });
+  // Sample scenes are rendered QCVN graphics; keep the hybrid matcher there.
+  setParams({ detector_mode: "hybrid" });
   update({ lastResult: null, lastError: "" });
 
   if (!run) return null;
@@ -58,6 +61,12 @@ export function selectFile(file, { origin = "file", run = true, label = "" } = {
     objectUrl,
     origin,
   });
+  // Real photos from disk/camera/clipboard use the pure YOLO + QCVN257 +
+  // RapidOCR path; the OpenCV NCC branch stays for generated catalog/sample
+  // graphics where it was tuned.
+  if (["file", "camera", "paste"].includes(origin)) {
+    setParams({ detector_mode: "yolo" });
+  }
   update({ lastResult: null, lastError: "" });
 
   if (!run) return null;

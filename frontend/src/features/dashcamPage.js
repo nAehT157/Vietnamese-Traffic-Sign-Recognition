@@ -3,10 +3,18 @@
  * Pure Canvas + JavaScript; every sampled frame is sent to POST /api/v1/process.
  */
 
-import { escapeHtml } from "../components/detectionLedger.js";
+import {
+  confidenceSourceLabel,
+  confidenceSourceTag,
+  escapeHtml,
+  isConfirmedDetection,
+  requiresReview,
+  reviewMessage,
+} from "../components/detectionLedger.js";
 import { showToast } from "../components/toast.js";
 import { getState, subscribe, update } from "../core/appState.js";
 import { postProcessFile, postProcessPayload } from "../lib/apiClient.js";
+import { canvasBoxFromDetection } from "../components/overlayGeometry.js";
 
 const VEHICLES = {
   car: {
@@ -51,15 +59,16 @@ const CONDITIONS = {
 };
 
 const MODE_HINTS = {
-  auto: "Tự động chạy cảnh mẫu · 1.5–3 giây/khung",
-  video: "Video hành trình · lấy mẫu 1,4 FPS",
-  webcam: "Webcam thật · lấy mẫu 1,4 FPS",
+  auto: "Tự động chạy cảnh mẫu · luồng nhanh",
+  video: "Video hành trình · lấy mẫu nối tiếp sau mỗi khung",
+  webcam: "Webcam thật · lấy mẫu nối tiếp sau mỗi khung",
 };
 
 const LOG_COOLDOWN_MS = 9000;
-const FPS_INTERVAL_MS = 720;
-const CAPTURE_WIDTH = 1280;
-const CAPTURE_HEIGHT = 720;
+const STREAM_GAP_MS = 130;
+const CAPTURE_WIDTH = 960;
+const CAPTURE_HEIGHT = 540;
+const CAPTURE_QUALITY = 0.82;
 
 const EMPTY_LOG_HTML = `
   <div class="dashcam-log-empty" id="dashcamLogEmpty">
@@ -159,7 +168,6 @@ export function initDashcamPage() {
   let currentMeta = null;
   let currentDetections = [];
   let currentResult = null;
-  let coordSpaceIsCanvas = false;
   let processingFrame = false;
   let videoFile = null;
   let videoUrl = "";
@@ -183,8 +191,21 @@ export function initDashcamPage() {
     return CONDITIONS[conditionKey] || CONDITIONS.clear;
   }
 
+  function streamDetectorMode() {
+    // 6 cảnh mẫu QCVN là đồ họa phẳng: OpenCV cho 12/12 biển và nhanh hơn
+    // nhiều so với chạy YOLO trên nét vẽ. Ảnh người dùng / video / webcam
+    // thật dùng YOLO + classifier QCVN 2 tầng.
+    const graphicSamples = selectedMode === "auto" && userAssets.length === 0;
+    return graphicSamples ? "opencv" : "yolo";
+  }
+
   function effectiveParams() {
-    return { ...getState().params, ...currentCondition().params };
+    return {
+      ...getState().params,
+      ...currentCondition().params,
+      fast_stream: true,
+      detector_mode: streamDetectorMode(),
+    };
   }
 
   function setStatus(text, state = "idle") {
@@ -323,32 +344,30 @@ export function initDashcamPage() {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(source, drawX, drawY, drawWidth, drawHeight);
 
+    // bbox_px do API trả về trong không gian ảnh đã gửi (captureCanvas,
+    // thường 960×540), không phải kích thước hiển thị 1280×720.  Dùng đúng
+    // resolution của frame hiện tại để box bám khít biển báo.
     currentMeta = {
       drawX,
       drawY,
       drawWidth,
       drawHeight,
-      coordWidth: isVideo || coordSpaceIsCanvas ? canvas.width : sourceWidth,
-      coordHeight: isVideo || coordSpaceIsCanvas ? canvas.height : sourceHeight,
+      coordWidth: Number(currentResult?.resolution?.width) || CAPTURE_WIDTH,
+      coordHeight: Number(currentResult?.resolution?.height) || CAPTURE_HEIGHT,
     };
   }
 
   function drawDetections() {
     if (!currentMeta || !currentDetections.length) return;
-    const scaleX = currentMeta.drawWidth / currentMeta.coordWidth;
-    const scaleY = currentMeta.drawHeight / currentMeta.coordHeight;
     ctx.save();
     ctx.lineWidth = 3;
     ctx.font = '700 17px "Be Vietnam Pro", "Segoe UI", sans-serif';
     ctx.textBaseline = "bottom";
 
     currentDetections.forEach((detection) => {
-      const box = detection.bbox_px;
-      if (!Array.isArray(box) || box.length < 4) return;
-      const x1 = currentMeta.drawX + Number(box[0]) * scaleX;
-      const y1 = currentMeta.drawY + Number(box[1]) * scaleY;
-      const x2 = currentMeta.drawX + Number(box[2]) * scaleX;
-      const y2 = currentMeta.drawY + Number(box[3]) * scaleY;
+      const mapped = canvasBoxFromDetection(detection.bbox_px, currentMeta);
+      if (!mapped) return;
+      const { x1, y1, x2, y2 } = mapped;
       const color =
         detection.category === "warning"
           ? "#f0a41b"
@@ -362,7 +381,8 @@ export function initDashcamPage() {
       ctx.fillStyle = color;
       ctx.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
 
-      const label = `${detection.code || "?"} · ${Math.round((Number(detection.confidence) || 0) * 100)}%`;
+      const review = requiresReview(detection);
+      const label = `${review ? "? " : ""}${detection.code || "?"} · ${Math.round((Number(detection.confidence) || 0) * 100)}% · ${confidenceSourceTag(detection)}`;
       const textWidth = ctx.measureText(label).width;
       const labelHeight = 25;
       const labelX = Math.max(2, Math.min(x1, canvas.width - textWidth - 12));
@@ -429,7 +449,7 @@ export function initDashcamPage() {
       autoTimer = null;
     }
     if (frameTimer) {
-      window.clearInterval(frameTimer);
+      window.clearTimeout(frameTimer);
       frameTimer = null;
     }
     if (alertTimer) {
@@ -503,11 +523,22 @@ export function initDashcamPage() {
   function addLogEntry(detection, timestamp) {
     if (!logList) return;
     logList.querySelector(".dashcam-log-empty")?.remove();
+    const review = requiresReview(detection);
     const pct = Math.round((Number(detection.confidence) || 0) * 100);
     const category = detection.category_vi || detection.category || "Biển báo";
     const categoryClass = detection.category || "";
+    const roiUrl = detection.roi_data_url || "";
+    const templateUrl = detection.template_data_url || "";
+    const scoreSource = confidenceSourceLabel(detection);
+    const reviewText = review
+      ? reviewMessage(detection)
+      : "Đã xác minh đủ bằng chứng.";
     const item = document.createElement("article");
     item.className = "dashcam-log-item";
+    if (review) item.classList.add("needs-review");
+    item.tabIndex = 0;
+    item.setAttribute("role", "button");
+    item.setAttribute("aria-expanded", "false");
     item.innerHTML = `
       <img class="dashcam-log-roi" alt="">
       <span class="dashcam-log-main">
@@ -516,14 +547,56 @@ export function initDashcamPage() {
           <span class="signal-tag ${categoryClass}">${escapeHtml(detection.code || "—")}</span>
           <strong>${escapeHtml(detection.name_vi || "Biển báo")}</strong>
         </span>
-        <span class="dashcam-log-meta">${escapeHtml(category)}</span>
+        <span class="dashcam-log-meta">${escapeHtml(category)} · ${review ? "Cần kiểm tra" : "Đã xác minh"} · ${escapeHtml(scoreSource)}</span>
       </span>
-      <span class="dashcam-log-conf mono">${pct}%</span>
+      <span class="dashcam-log-conf mono" title="Nguồn điểm: ${escapeHtml(scoreSource)}">${pct}%</span>
+      <div class="dashcam-log-detail" hidden>
+        <div class="dashcam-log-compare">
+          <figure class="dashcam-log-figure dashcam-log-figure-roi">
+            <img alt="Vùng biển báo phát hiện">
+            <figcaption>ROI phát hiện</figcaption>
+          </figure>
+          <figure class="dashcam-log-figure dashcam-log-figure-template">
+            <img alt="Mẫu QCVN đối chiếu">
+            <figcaption>${review ? "Mẫu dự kiến" : "Mẫu QCVN đối chiếu"}</figcaption>
+          </figure>
+        </div>
+        <p class="dashcam-log-meaning">${escapeHtml(review ? reviewText : detection.action_vi || "Chưa có mô tả hành động cho mã này.")}</p>
+        <p class="dashcam-log-note">${escapeHtml(reviewText)} · Nguồn điểm: ${escapeHtml(scoreSource)}</p>
+      </div>
     `;
     const roi = item.querySelector(".dashcam-log-roi");
-    const roiUrl = detection.roi_data_url || detection.template_data_url || "";
-    if (roi && roiUrl) roi.src = roiUrl;
+    const thumbUrl = roiUrl || templateUrl;
+    if (roi && thumbUrl) roi.src = thumbUrl;
     else roi?.remove();
+
+    const detailRoi = item.querySelector(".dashcam-log-figure-roi");
+    const detailRoiImg = detailRoi?.querySelector("img");
+    if (roiUrl && detailRoiImg) detailRoiImg.src = roiUrl;
+    else detailRoi?.remove();
+    const detailTemplate = item.querySelector(".dashcam-log-figure-template");
+    const detailTemplateImg = detailTemplate?.querySelector("img");
+    if (templateUrl && detailTemplateImg) detailTemplateImg.src = templateUrl;
+    else detailTemplate?.remove();
+
+    const detail = item.querySelector(".dashcam-log-detail");
+    const toggle = () => {
+      if (!detail) return;
+      const open = detail.hidden;
+      detail.hidden = !open;
+      item.classList.toggle("is-open", open);
+      item.setAttribute("aria-expanded", String(open));
+    };
+    item.addEventListener("click", (event) => {
+      if (event.target.closest(".dashcam-log-detail")) return;
+      toggle();
+    });
+    item.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      toggle();
+    });
+
     logList.prepend(item);
     while (logList.children.length > 50) logList.lastElementChild.remove();
     logCountValue += 1;
@@ -532,6 +605,7 @@ export function initDashcamPage() {
 
   function speakAlert(detection) {
     if (!voiceEnabled || !window.speechSynthesis) return;
+    if (!isConfirmedDetection(detection)) return;
     const utterance = new SpeechSynthesisUtterance(
       `Cảnh báo biển báo ${detection.name_vi || detection.code || ""}. Mã ${detection.code || ""}.`
     );
@@ -548,7 +622,7 @@ export function initDashcamPage() {
       alertName.textContent = `${detection.code || "—"} · ${detection.name_vi || "Biển báo"}`;
     }
     if (alertMeta) {
-      alertMeta.textContent = detection.category_vi || detection.category || "QCVN 41:2019";
+      alertMeta.textContent = `${detection.category_vi || detection.category || "QCVN 41:2019"} · ${confidenceSourceLabel(detection)}`;
     }
     if (alertConf) alertConf.textContent = `${pct}%`;
     alertBox.hidden = false;
@@ -563,14 +637,15 @@ export function initDashcamPage() {
     const now = Date.now();
     const fresh = [];
     detections.forEach((detection) => {
-      const code = detection.code || "—";
+      const code = `${detection.code || "—"}:${requiresReview(detection)}`;
       const previous = lastSeen.get(code) || 0;
       if (now - previous < LOG_COOLDOWN_MS) return;
       lastSeen.set(code, now);
       fresh.push(detection);
     });
     fresh.forEach((detection) => addLogEntry(detection, now));
-    if (fresh.length) showAlert(fresh[0]);
+    const confirmed = fresh.find((d) => isConfirmedDetection(d));
+    if (confirmed) showAlert(confirmed);
     else if (detections.length && hudEngine) setHudEngine(`Đang theo dõi ${detections.length} biển báo`);
   }
 
@@ -605,7 +680,7 @@ export function initDashcamPage() {
     captureCtx.drawImage(source, drawX, drawY, drawWidth, drawHeight);
 
     return new Promise((resolve) => {
-      captureCanvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.85);
+      captureCanvas.toBlob((blob) => resolve(blob), "image/jpeg", CAPTURE_QUALITY);
     });
   }
 
@@ -633,11 +708,17 @@ export function initDashcamPage() {
   }
 
   function startFrameSampling(token) {
-    if (frameTimer) window.clearInterval(frameTimer);
-    frameTimer = window.setInterval(() => {
+    if (frameTimer) window.clearTimeout(frameTimer);
+    const tick = async () => {
+      frameTimer = null;
       if (!running || token !== session) return;
-      processCanvasFrame(token);
-    }, FPS_INTERVAL_MS);
+      await processCanvasFrame(token);
+      if (!running || token !== session) return;
+      // Nối tiếp sau khi request trước hoàn tất: không dồn hàng đợi khi
+      // backend chậm, đồng thời vẫn giữ nhịp ~2–4 FPS trên CPU.
+      frameTimer = window.setTimeout(tick, STREAM_GAP_MS);
+    };
+    tick();
   }
 
   function getScenes() {
@@ -649,7 +730,12 @@ export function initDashcamPage() {
     const cached = sceneBaseCache.get(cacheKey);
     if (cached) return cached;
     try {
-      const preview = await postProcessPayload({ scene_id: scene.id, params: effectiveParams() });
+      // fast_stream bỏ toàn bộ ảnh S0–S4, nên riêng lần lấy nền cảnh mẫu
+      // cần pipeline đầy đủ để có stage S0 (chỉ chạy một lần rồi cache).
+      const preview = await postProcessPayload({
+        scene_id: scene.id,
+        params: { ...effectiveParams(), fast_stream: false },
+      });
       if (token !== session) return null;
       const sourceUrl = preview?.stages?.[0]?.image_url || scene.thumb_url;
       const image = await loadImage(sourceUrl);
@@ -673,7 +759,6 @@ export function initDashcamPage() {
       if (userAssets.length) {
         const asset = userAssets[userIndex % userAssets.length];
         userIndex += 1;
-        coordSpaceIsCanvas = true;
         currentImage = asset.image;
         currentDetections = [];
         currentResult = null;
@@ -689,7 +774,6 @@ export function initDashcamPage() {
         }
         const scene = scenes[sceneIndex % scenes.length];
         sceneIndex += 1;
-        coordSpaceIsCanvas = true;
         setHudEngine("Đang nhận diện cảnh mẫu…");
         const baseImage = await getSceneBaseImage(scene, token);
         if (token !== session) return;

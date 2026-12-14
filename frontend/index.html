@@ -699,95 +699,95 @@
               </div>
             </div>
           </section>
-
-          <section class="card experiment-config-card" aria-label="Cấu hình mô hình và chỉ số">
-            <div class="experiment-tabs" role="tablist" aria-label="Cấu hình thực nghiệm">
-              <button type="button" class="experiment-tab is-active" data-experiment-tab="model" role="tab" aria-selected="true" aria-controls="experimentPanelModel">Trọng số .pt &amp; Cấu hình</button>
-              <button type="button" class="experiment-tab" data-experiment-tab="metrics" role="tab" aria-selected="false" aria-controls="experimentPanelMetrics">Chỉ số Metrics &amp; QCVN</button>
-            </div>
-
-            <div class="experiment-tab-panels">
-              <div class="experiment-tab-panel is-active" id="experimentPanelModel" data-experiment-panel="model" role="tabpanel">
-                <div class="config-model-head">
-                  <span class="chip" id="modelStatusChip">Đang kiểm tra</span>
-                  <span class="field-hint">Mô hình: <strong class="mono" id="inferenceModelName">best.pt</strong> · <span id="inferenceModelMeta">đang đồng bộ</span></span>
-                </div>
-
-                <div class="model-path-box compact">
-                  <span class="model-file-icon" aria-hidden="true">.pt</span>
-                  <div class="model-path-copy">
-                    <span class="model-path-label">Đường dẫn trọng số đang chạy</span>
-                    <strong class="mono model-path-value" id="activeModelPath">Chưa nạp trọng số</strong>
-                    <span class="model-classes-line" id="activeModelClasses">Sẵn sàng nạp tệp .pt của Ultralytics YOLO</span>
-                  </div>
-                </div>
-
-                <input type="file" id="modelFileInput" class="sr-only" accept=".pt">
-                <div class="model-actions compact">
-                  <button type="button" class="btn btn-primary btn-sm" id="modelUploadBtn">Nạp .pt mới</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="modelReloadBestBtn">Nạp lại best.pt</button>
-                </div>
-
-                <div class="model-config-inline">
-                  <label class="model-imgsz-label" for="modelImgsz">
-                    <span>imgsz</span>
-                    <select id="modelImgsz" class="select-input">
-                      <option value="640">640</option>
-                      <option value="800">800</option>
-                      <option value="960">960</option>
-                    </select>
-                  </label>
-                  <label class="toggle-row model-nms-row" for="modelAgnosticNms">
-                    <span>Agnostic NMS</span>
-                    <span class="switch">
-                      <input type="checkbox" id="modelAgnosticNms" checked>
-                      <span class="switch-track" aria-hidden="true"></span>
-                    </span>
-                  </label>
-                </div>
-
-                <p class="model-status-line" id="modelStatusText" role="status" aria-live="polite">Chưa có thông tin trạng thái mô hình.</p>
-
-                <div class="subsection-title compact">
-                  <h3>Trọng số có sẵn</h3>
-                  <span class="field-hint mono">backend/models/*.pt</span>
-                </div>
-                <div class="model-list compact" id="modelList" aria-live="polite">
-                  <div class="empty-inline">Đang tải danh sách trọng số…</div>
-                </div>
-                <p class="inference-saved" id="inferenceSavedHint" hidden>Đã lưu cấu hình cho lần chạy tiếp theo.</p>
-              </div>
-
-              <div class="experiment-tab-panel" id="experimentPanelMetrics" data-experiment-panel="metrics" role="tabpanel" hidden>
-                <div class="config-metrics-head">
-                  <span class="chip chip-strong mono" id="metricsBadge">Đang tải metrics.json</span>
-                  <span class="field-hint" id="metricsSourceNote"></span>
-                </div>
-                <div class="config-metrics-scroll">
-                  <table class="data-table metric-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Chỉ số</th>
-                        <th scope="col">Giá trị</th>
-                        <th scope="col">Ghi chú</th>
-                      </tr>
-                    </thead>
-                    <tbody id="metricsTableBody">
-                      <tr><td colspan="3" class="table-empty">Đang tải metrics.json…</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-                <div class="config-metrics-actions">
-                  <button type="button" class="btn btn-secondary btn-sm" id="qcvnLookupBtn">
-                    Mở 18 mẫu QCVN 41:2019
-                    <span aria-hidden="true">→</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
         </aside>
       </div>
+
+      <section class="card experiment-config-card" aria-label="Cấu hình mô hình và chỉ số">
+        <div class="experiment-tabs" role="tablist" aria-label="Cấu hình thực nghiệm">
+          <button type="button" class="experiment-tab is-active" data-experiment-tab="model" role="tab" aria-selected="true" aria-controls="experimentPanelModel">Trọng số .pt &amp; Cấu hình</button>
+          <button type="button" class="experiment-tab" data-experiment-tab="metrics" role="tab" aria-selected="false" aria-controls="experimentPanelMetrics">Chỉ số Metrics &amp; QCVN</button>
+        </div>
+
+        <div class="experiment-tab-panels">
+          <div class="experiment-tab-panel is-active" id="experimentPanelModel" data-experiment-panel="model" role="tabpanel">
+            <div class="config-model-head">
+              <span class="chip" id="modelStatusChip">Đang kiểm tra</span>
+              <span class="field-hint">Mô hình: <strong class="mono" id="inferenceModelName">best.pt</strong> · <span id="inferenceModelMeta">đang đồng bộ</span></span>
+            </div>
+
+            <div class="model-path-box compact">
+              <span class="model-file-icon" aria-hidden="true">.pt</span>
+              <div class="model-path-copy">
+                <span class="model-path-label">Đường dẫn trọng số đang chạy</span>
+                <strong class="mono model-path-value" id="activeModelPath">Chưa nạp trọng số</strong>
+                <span class="model-classes-line" id="activeModelClasses">Sẵn sàng nạp tệp .pt của Ultralytics YOLO</span>
+              </div>
+            </div>
+
+            <input type="file" id="modelFileInput" class="sr-only" accept=".pt">
+            <div class="model-actions compact">
+              <button type="button" class="btn btn-primary btn-sm" id="modelUploadBtn">Nạp .pt mới</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="modelReloadBestBtn">Nạp lại best.pt</button>
+            </div>
+
+            <div class="model-config-inline">
+              <label class="model-imgsz-label" for="modelImgsz">
+                <span>imgsz</span>
+                <select id="modelImgsz" class="select-input">
+                  <option value="640">640</option>
+                  <option value="800">800</option>
+                  <option value="960">960</option>
+                </select>
+              </label>
+              <label class="toggle-row model-nms-row" for="modelAgnosticNms">
+                <span>Agnostic NMS</span>
+                <span class="switch">
+                  <input type="checkbox" id="modelAgnosticNms" checked>
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+            </div>
+
+            <p class="model-status-line" id="modelStatusText" role="status" aria-live="polite">Chưa có thông tin trạng thái mô hình.</p>
+
+            <div class="subsection-title compact">
+              <h3>Trọng số có sẵn</h3>
+              <span class="field-hint mono">backend/models/*.pt</span>
+            </div>
+            <div class="model-list compact" id="modelList" aria-live="polite">
+              <div class="empty-inline">Đang tải danh sách trọng số…</div>
+            </div>
+            <p class="inference-saved" id="inferenceSavedHint" hidden>Đã lưu cấu hình cho lần chạy tiếp theo.</p>
+          </div>
+
+          <div class="experiment-tab-panel" id="experimentPanelMetrics" data-experiment-panel="metrics" role="tabpanel" hidden>
+            <div class="config-metrics-head">
+              <span class="chip chip-strong mono" id="metricsBadge">Đang tải metrics.json</span>
+              <span class="field-hint" id="metricsSourceNote"></span>
+            </div>
+            <div class="config-metrics-scroll">
+              <table class="data-table metric-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Chỉ số</th>
+                    <th scope="col">Giá trị</th>
+                    <th scope="col">Ghi chú</th>
+                  </tr>
+                </thead>
+                <tbody id="metricsTableBody">
+                  <tr><td colspan="3" class="table-empty">Đang tải metrics.json…</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="config-metrics-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="qcvnLookupBtn">
+                Mở 18 mẫu QCVN 41:2019
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
     </section>
 
   </main>

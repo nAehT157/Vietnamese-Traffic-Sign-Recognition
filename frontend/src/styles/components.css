@@ -2861,14 +2861,30 @@ input[type="range"]::-moz-range-thumb {
   line-height: 1.4;
 }
 .det-meta .signal-tag { padding: 2px 6px; font-size: 12px; }
+.det-review { color: #783c00; background: #fff0cc; padding: 2px 6px; border-radius: var(--radius-xs); }
+.detection-row.needs-review { box-shadow: inset 3px 0 0 #d97706; }
 .det-chevron { color: var(--ink-faint); transition: transform 150ms var(--ease); }
 .detection-row[open] > .det-summary .det-chevron { transform: rotate(90deg); }
 .det-confidence {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   color: var(--brand-mid);
   font-family: var(--font-mono);
   font-size: 14px;
   font-weight: 700;
+  line-height: 1.15;
   white-space: nowrap;
+}
+.det-confidence-source {
+  color: var(--ink-muted);
+  font-family: var(--font-ui, inherit);
+  font-size: 10px;
+  font-weight: 600;
+}
+.det-source-tag {
+  color: var(--ink-faint);
+  font-size: 11px;
 }
 
 .det-content {

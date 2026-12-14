@@ -4,7 +4,7 @@
 
 import { initCameraCapture } from "../components/cameraCapture.js";
 import { createDetectionOverlay } from "../components/boxOverlay.js";
-import { escapeHtml, renderDetections } from "../components/detectionLedger.js";
+import { escapeHtml, renderDetections, detectionSummary } from "../components/detectionLedger.js";
 import { showToast } from "../components/toast.js";
 import {
   getState,
@@ -181,7 +181,7 @@ export function initDetectPage() {
 
     if (result !== lastResultRef) {
       lastResultRef = result;
-      if (detectionList) renderDetections(result.detections || [], detectionList);
+      if (detectionList) renderDetections(result.detections || [], detectionList, result.inference);
     }
 
     const detections = result.detections || [];
@@ -197,11 +197,15 @@ export function initDetectPage() {
     }
     if (resultInfo) {
       const resolution = result.resolution || { width: 0, height: 0 };
-      resultInfo.textContent = `${resolution.width} × ${resolution.height} · ${detections.length} ROI · ${result.metrics?.psnr_clahe_db ?? "—"} dB PSNR`;
+      const inf = result.inference || {};
+      const device = inf.detector_device ? ` · ${inf.detector_device}` : "";
+      const fallback = inf.fallback_used ? " · CPU fallback" : "";
+      resultInfo.textContent = `${resolution.width} × ${resolution.height} · ${detections.length} ROI · ${result.metrics?.psnr_clahe_db ?? "—"} dB PSNR${device}${fallback}`;
     }
     if (resultMode) resultMode.textContent = result.engine_mode || "";
-    if (countBadge) countBadge.textContent = `${detections.length} biển báo`;
-    if (ledgerCount) ledgerCount.textContent = `${detections.length} biển báo`;
+    const summary = detectionSummary(detections);
+    if (countBadge) countBadge.textContent = `${summary.total} vùng · ${summary.verified} xác minh · ${summary.pending} cần kiểm tra`;
+    if (ledgerCount) ledgerCount.textContent = `${summary.total} vùng · ${summary.verified} xác minh`;
     if (downloadBtn) downloadBtn.disabled = !s4?.image_url;
     detectionOverlay.sync(detections, result.resolution);
   }
@@ -230,10 +234,16 @@ export function initDetectPage() {
         runNote.classList.add("is-error");
       }
     } else if (state.lastResult) {
-      setStatus("ok", "Hoàn tất");
+      const inf = state.lastResult.inference || {};
+      const inferenceError = inf.errors?.length
+        ? ` · Lỗi suy luận: ${inf.errors[0]}${inf.fallback_used ? " (đã chuyển CPU)" : ""}`
+        : "";
+      setStatus(inf.status === "error" ? "error" : "ok", inf.status === "error" ? "Lỗi suy luận" : "Hoàn tất");
       if (runNote) {
-        runNote.textContent = `Đã nhận diện ${state.lastResult.detections?.length || 0} biển báo trong ${Number(state.lastResult.timing?.total_ms || 0).toFixed(1)} ms.`;
-        runNote.classList.remove("is-error");
+        const context = state.lastResult.board ? "Bảng minh họa · " : "";
+        const summary = detectionSummary(state.lastResult.detections || []);
+        runNote.textContent = `${context}${summary.total} vùng phát hiện · ${summary.verified} xác minh · ${summary.pending} cần kiểm tra trong ${Number(state.lastResult.timing?.total_ms || 0).toFixed(1)} ms${inferenceError}`;
+        runNote.classList.toggle("is-error", Boolean(inf.errors?.length));
       }
     } else if (state.health.online === false) {
       setStatus("error", "Mất kết nối API");
@@ -251,7 +261,7 @@ export function initDetectPage() {
   }
 
   function syncControls(state) {
-    if (modeSelect) modeSelect.value = state.params.detector_mode || "hybrid";
+    if (modeSelect) modeSelect.value = state.params.detector_mode || "yolo";
     if (confSlider) confSlider.value = String(state.params.yolo_conf ?? 0.45);
     if (confValue) confValue.textContent = Number(state.params.yolo_conf ?? 0.45).toFixed(2);
   }
@@ -265,7 +275,7 @@ export function initDetectPage() {
 
   function updateParamsFromControls() {
     setParams({
-      detector_mode: modeSelect?.value || "hybrid",
+      detector_mode: modeSelect?.value || "yolo",
       yolo_conf: Number(confSlider?.value || 0.45),
     });
   }

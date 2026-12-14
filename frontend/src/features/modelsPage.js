@@ -182,25 +182,66 @@ export function initModelsPage() {
 
   function renderMetrics(boot) {
     const tm = boot?.trained_metrics;
-    const f1 = computeF1(tm?.precision, tm?.recall);
+    const status = boot?.trained_metrics_status || {};
+    const ev = tm?.evaluation;
 
-    if (!tm) {
-      if (metricsBadge) metricsBadge.textContent = "Chưa có metrics.json";
+    if (!tm || !ev) {
+      const state = status.state || "missing";
+      const label =
+        state === "mismatch"
+          ? "Metrics không khớp checkpoint"
+          : state === "legacy"
+            ? "Metrics cũ không dùng"
+            : "Chưa có metrics hợp lệ";
+      if (metricsBadge) metricsBadge.textContent = label;
       if (metricsTableBody) {
-        metricsTableBody.innerHTML = `<tr><td colspan="3" class="table-empty">Chưa đọc được backend/models/metrics.json. Các chỉ số sẽ xuất hiện sau khi tệp tồn tại.</td></tr>`;
+        metricsTableBody.innerHTML = `<tr><td colspan="3" class="table-empty">${escapeHtml(
+          status.message || "Không có metrics.json khớp SHA256 checkpoint đang nạp."
+        )}</td></tr>`;
       }
-      if (metricsSourceNote) metricsSourceNote.textContent = "Nguồn: GET /api/v1/bootstrap → trained_metrics.";
+      if (metricsSourceNote) {
+        metricsSourceNote.textContent = `Nguồn: GET /api/v1/bootstrap → trained_metrics_status (${state}). Không hiển thị số liệu không khớp checkpoint.`;
+      }
       return;
     }
 
-    if (metricsBadge) metricsBadge.textContent = `metrics.json · ${tm.model_name || "YOLO"}`;
+    const model = tm.model || {};
+    const hash = String(model.sha256 || "").slice(0, 8);
+    const f1 = computeF1(ev.precision, ev.recall);
+    if (metricsBadge) {
+      metricsBadge.textContent = `metrics.json · ${model.name || "YOLO"} · ${hash || "no-hash"}`;
+    }
 
     const rows = [
-      ["mAP@0.5", tm.map50, "Mean Average Precision · IoU 0.5"],
-      ["mAP@0.5:0.95", tm.map50_95, "Mean Average Precision · IoU 0.5 → 0.95"],
-      ["Precision", tm.precision, "Độ chính xác của các dự đoán dương"],
-      ["Recall", tm.recall, "Tỷ lệ biển báo thực tế được tìm thấy"],
+      ["mAP@0.5", ev.map50, "Mean Average Precision · IoU 0.5"],
+      ["mAP@0.5:0.95", ev.map50_95, "Mean Average Precision · IoU 0.5 → 0.95"],
+      ["Precision", ev.precision, "Độ chính xác của các dự đoán dương"],
+      ["Recall", ev.recall, "Tỷ lệ biển báo thực tế được tìm thấy"],
       ["F1-score", f1, "F1 = 2·P·R / (P + R), suy ra từ Precision và Recall"],
+    ];
+
+    const upload = ev.upload_threshold || {};
+    const infoRows = [
+      [
+        "Tập đánh giá",
+        `${formatNumber(ev.images, 0)} ảnh · ${formatNumber(ev.gt_boxes, 0)} GT box`,
+        `${ev.dataset || "—"} · ${formatNumber(ev.classes_with_gt, 0)}/${formatNumber(ev.total_classes, 0)} lớp có GT`,
+      ],
+      [
+        "Cấu hình benchmark",
+        `imgsz ${formatNumber(ev.imgsz, 0)} · NMS IoU ${formatNumber(ev.nms_iou, 2)}`,
+        `AP conf ${formatNumber(ev.ap_conf, 3)} · agnostic NMS ${ev.agnostic_nms ? "bật" : "tắt"} · ${ev.device || "—"}`,
+      ],
+      [
+        "Ngưỡng upload (detector-only)",
+        `conf ${formatNumber(upload.conf ?? ev.upload_conf, 2)} · P ${formatNumber(upload.precision)} · R ${formatNumber(upload.recall)}`,
+        `mAP50-95 ${formatNumber(upload.map50_95)} · ${formatNumber(upload.missed_total, 0)} sót / ${formatNumber(upload.gt_boxes, 0)} GT · chưa gồm classifier/fallback`,
+      ],
+      [
+        "Cấu hình huấn luyện",
+        `${formatNumber(tm.training?.epochs, 0)} epochs · imgsz ${formatNumber(tm.training?.imgsz, 0)} · batch ${formatNumber(tm.training?.batch, 0)}`,
+        "Metadata huấn luyện, không dùng để tính mAP.",
+      ],
     ];
 
     if (metricsTableBody) {
@@ -219,6 +260,17 @@ export function initModelsPage() {
           `
           )
           .join("") +
+        infoRows
+          .map(
+            ([label, value, note]) => `
+            <tr>
+              <th scope="row">${escapeHtml(label)}</th>
+              <td>${escapeHtml(value)}</td>
+              <td class="metric-note">${escapeHtml(note)}</td>
+            </tr>
+          `
+          )
+          .join("") +
         `
           <tr>
             <th scope="row">Tốc độ xử lý gần nhất</th>
@@ -230,7 +282,7 @@ export function initModelsPage() {
     }
 
     if (metricsSourceNote) {
-      metricsSourceNote.textContent = `Nguồn: backend/models/metrics.json · ${tm.model_name || "model"} · ${tm.epochs ?? "—"} epochs · imgsz ${tm.imgsz ?? "—"}.`;
+      metricsSourceNote.textContent = `Nguồn: ${ev.source || "backend/models/metrics.json"} · ${ev.dataset || "—"} · ${ev.images ?? "—"} ảnh / ${ev.gt_boxes ?? "—"} GT box · NMS IoU ${ev.nms_iou ?? "—"} · AP conf ${ev.ap_conf ?? "—"}. Không phải pipeline upload đầy đủ.`;
     }
   }
 
