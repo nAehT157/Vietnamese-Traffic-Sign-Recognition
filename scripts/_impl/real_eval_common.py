@@ -70,7 +70,15 @@ def normalize_label(raw: dict[str, Any], image_name: str | None = None) -> dict[
             "code": code,
             "bbox": [x1, y1, x2, y2],
             "note": str(item.get("note", "")),
+            "ignore": bool(item.get("ignore", False)),
+            "proposed": bool(item.get("proposed", False)),
         })
+    ignore_regions = []
+    for bbox in raw.get("ignore_regions", []) or []:
+        if len(bbox) != 4:
+            continue
+        x1, y1, x2, y2 = (float(v) for v in bbox)
+        ignore_regions.append([min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)])
     return {
         "image": raw.get("image") or image_name or "",
         "width": float(raw.get("width", 0) or 0),
@@ -78,6 +86,7 @@ def normalize_label(raw: dict[str, Any], image_name: str | None = None) -> dict[
         "seen": bool(raw.get("seen", False)),
         "confirmed": bool(raw.get("confirmed", False)),
         "labels": labels,
+        "ignore_regions": ignore_regions,
     }
 
 
@@ -142,6 +151,26 @@ def greedy_match(
     return pairs
 
 
+def _ignore_boxes(label: dict[str, Any]) -> list[list[float]]:
+    boxes = [list(map(float, b)) for b in (label.get("ignore_regions") or []) if len(b) == 4]
+    for item in label.get("labels", []):
+        if item.get("ignore") and len(item.get("bbox", [])) == 4:
+            boxes.append([float(v) for v in item["bbox"]])
+    return boxes
+
+
+def _is_ignored(box: list[float], ignore_boxes: list[list[float]]) -> bool:
+    if not ignore_boxes:
+        return False
+    cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+    for ib in ignore_boxes:
+        if ib[0] <= cx <= ib[2] and ib[1] <= cy <= ib[3]:
+            return True
+        if box_iou(box, ib) >= 0.30:
+            return True
+    return False
+
+
 def evaluate_image(
     label: dict[str, Any],
     detections: list[dict[str, Any]],
@@ -152,8 +181,12 @@ def evaluate_image(
     detection_recall  = tỉ lệ biển có box (bất kể đúng lớp) / tổng biển
     classification_acc = tỉ lệ đúng lớp trong số biển đã có box
     end_to_end_recall  = tỉ lệ biển vừa có box vừa đúng lớp / tổng biển
+
+    GT có ``ignore: true`` và ``ignore_regions`` không được tính vào mẫu số.
+    Detection không ghép GT nhưng rơi vào vùng ignore cũng không bị tính FP.
     """
-    gts = label.get("labels", [])
+    gts = [g for g in label.get("labels", []) if not g.get("ignore")]
+    ignore_boxes = _ignore_boxes(label)
     gt_boxes = [g["bbox"] for g in gts]
     det_boxes = [d["bbox"] for d in detections]
     pairs = greedy_match(gt_boxes, det_boxes, iou_thr)
@@ -184,33 +217,45 @@ def evaluate_image(
         {"gt_code": gts[gi]["code"], "gt_bbox": gts[gi]["bbox"]}
         for gi in range(len(gts)) if gi not in matched_gt
     ]
-    spurious = [
-        {
-            "det_code": detections[di].get("code", ""),
-            "det_bbox": detections[di]["bbox"],
-            "confidence": detections[di].get("confidence", 0.0),
-            "verified": bool(detections[di].get("verified", False)),
-            "needs_review": bool(detections[di].get("needs_review", False)),
-            "source_engine": detections[di].get("source_engine", ""),
+    spurious: list[dict] = []
+    ignored: list[dict] = []
+    for di in range(len(detections)):
+        if di in matched_det:
+            continue
+        det = detections[di]
+        row = {
+            "det_code": det.get("code", ""),
+            "det_bbox": det["bbox"],
+            "confidence": det.get("confidence", 0.0),
+            "verified": bool(det.get("verified", False)),
+            "needs_review": bool(det.get("needs_review", False)),
+            "source_engine": det.get("source_engine", ""),
         }
-        for di in range(len(detections)) if di not in matched_det
-    ]
+        if _is_ignored(det["bbox"], ignore_boxes):
+            ignored.append(row)
+        else:
+            spurious.append(row)
 
     n_gt = len(gts)
-    n_det = len(detections)
+    n_raw_det = len(detections)
+    n_det = len(pairs) + len(spurious)
     n_located = len(tp) + len(wrong)
     return {
         "image": label.get("image", ""),
-        "seen": bool(label.get("seen", False)),
+        "seen": bool(label.get("seen_effective", label.get("seen", False))),
+        "seen_original": bool(label.get("seen", False)),
+        "seen_effective": bool(label.get("seen_effective", label.get("seen", False))),
         "confirmed": bool(label.get("confirmed", False)),
         "width": label.get("width", 0),
         "height": label.get("height", 0),
         "n_gt": n_gt,
         "n_det": n_det,
+        "n_raw_detections": n_raw_det,
         "n_tp": len(tp),
         "n_wrong": len(wrong),
         "n_missed": len(missed),
         "n_spurious": len(spurious),
+        "n_ignored": len(ignored),
         "detection_recall": (n_located / n_gt) if n_gt else 0.0,
         "classification_acc": (len(tp) / n_located) if n_located else 0.0,
         "end_to_end_recall": (len(tp) / n_gt) if n_gt else 0.0,
@@ -219,7 +264,72 @@ def evaluate_image(
         "wrong": wrong,
         "missed": missed,
         "spurious": spurious,
+        "ignored": ignored,
     }
+
+
+def evaluate_partition(
+    label: dict[str, Any],
+    detections: list[dict[str, Any]],
+    iou_thr: float,
+    gt_group_fn,
+    det_group_fn,
+) -> dict[str, dict[str, Any]]:
+    """Match one-to-one on the whole image, then assign each item once.
+
+    - Matched GT/det pairs belong to the GT group.
+    - Missed GT belongs to its GT group.
+    - Unmatched detection belongs to its detection-size group (never double
+      counted), unless it falls in an ignore region.
+    """
+    gts = [g for g in label.get("labels", []) if not g.get("ignore")]
+    ignore_boxes = _ignore_boxes(label)
+    gt_boxes = [g["bbox"] for g in gts]
+    det_boxes = [d["bbox"] for d in detections]
+    pairs = greedy_match(gt_boxes, det_boxes, iou_thr)
+    matched_gt = {gi for gi, _ in pairs}
+    matched_det = {di for _, di in pairs}
+    groups: dict[str, dict[str, Any]] = {}
+
+    def bucket(group: str) -> dict[str, Any]:
+        if group not in groups:
+            groups[group] = {
+                "n_gt": 0, "n_det": 0, "tp": 0, "wrong": 0, "missed": 0,
+                "spurious": 0, "ignored": 0, "needs_review": 0,
+            }
+        return groups[group]
+
+    for gi, di in pairs:
+        gt, det = gts[gi], detections[di]
+        group = str(gt_group_fn(gt, label))
+        b = bucket(group)
+        b["n_gt"] += 1
+        b["n_det"] += 1
+        b["needs_review"] += 1 if det.get("needs_review") else 0
+        if gt["code"] == det.get("code"):
+            b["tp"] += 1
+        else:
+            b["wrong"] += 1
+
+    for gi, gt in enumerate(gts):
+        if gi in matched_gt:
+            continue
+        b = bucket(str(gt_group_fn(gt, label)))
+        b["n_gt"] += 1
+        b["missed"] += 1
+
+    for di, det in enumerate(detections):
+        if di in matched_det:
+            continue
+        group = str(det_group_fn(det, label))
+        b = bucket(group)
+        if _is_ignored(det["bbox"], ignore_boxes):
+            b["ignored"] += 1
+            continue
+        b["n_det"] += 1
+        b["spurious"] += 1
+        b["needs_review"] += 1 if det.get("needs_review") else 0
+    return groups
 
 
 def _div(a: float, b: float) -> float:
@@ -233,6 +343,7 @@ def aggregate(items: list[dict[str, Any]]) -> dict[str, Any]:
     n_wrong = sum(i["n_wrong"] for i in items)
     n_missed = sum(i["n_missed"] for i in items)
     n_spurious = sum(i["n_spurious"] for i in items)
+    n_ignored = sum(int(i.get("n_ignored", 0)) for i in items)
     n_located = n_tp + n_wrong
 
     per_class: dict[str, dict[str, float]] = {}
@@ -286,6 +397,7 @@ def aggregate(items: list[dict[str, Any]]) -> dict[str, Any]:
         "wrong_class": n_wrong,
         "missed": n_missed,
         "spurious": n_spurious,
+        "ignored": n_ignored,
         "detection_recall": round(_div(n_located, n_gt), 4),
         "classification_acc": round(_div(n_tp, n_located), 4),
         "end_to_end_recall": round(_div(n_tp, n_gt), 4),

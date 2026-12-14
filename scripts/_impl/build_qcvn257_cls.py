@@ -18,7 +18,9 @@ Kết quả: preprocessing_output/qcvn257_cls/{train,val}/<code>/*.jpg
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import random
 import shutil
 import sys
@@ -228,20 +230,52 @@ def sign_mask(img: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     return img[y1:y2, x1:x2], filled[y1:y2, x1:x2]
 
 
-def _read_boxes(label_path: Path, w: int, h: int) -> list[tuple[int, int, int, int]]:
-    boxes = []
+def _read_detect_rows(
+    label_path: Path, w: int, h: int
+) -> list[tuple[int, float, float, float, float]] | None:
+    """Strict 5-field YOLO labels; returns None if any line is invalid."""
     if not label_path.exists():
-        return boxes
+        return None
+    rows: list[tuple[int, float, float, float, float]] = []
+    tol_x, tol_y = max(1.0 / max(1, w), 0.002), max(1.0 / max(1, h), 0.002)
     for line in label_path.read_text(encoding="utf-8").splitlines():
-        parts = line.split()
-        if len(parts) < 5:
+        raw = line.strip()
+        if not raw:
             continue
-        cx, cy, bw, bh = (float(v) for v in parts[1:5])
-        boxes.append((
+        parts = raw.split()
+        if len(parts) != 5:
+            return None
+        try:
+            cid = int(parts[0])
+            cx, cy, bw, bh = (float(v) for v in parts[1:5])
+        except ValueError:
+            return None
+        if not (0 <= cid <= 81 and bw > 0 and bh > 0):
+            return None
+        if not all(math.isfinite(v) for v in (cx, cy, bw, bh)):
+            return None
+        if (
+            cx - bw / 2 < -tol_x
+            or cy - bh / 2 < -tol_y
+            or cx + bw / 2 > 1 + tol_x
+            or cy + bh / 2 > 1 + tol_y
+        ):
+            return None
+        rows.append((cid, cx, cy, bw, bh))
+    return rows
+
+
+def _read_boxes(label_path: Path, w: int, h: int) -> list[tuple[int, int, int, int]]:
+    rows = _read_detect_rows(label_path, w, h)
+    if rows is None:
+        return []
+    return [
+        (
             int((cx - bw / 2) * w), int((cy - bh / 2) * h),
             int((cx + bw / 2) * w), int((cy + bh / 2) * h),
-        ))
-    return boxes
+        )
+        for _cid, cx, cy, bw, bh in rows
+    ]
 
 
 def _intersects(box: tuple[int, int, int, int], boxes: list[tuple[int, int, int, int]]) -> bool:
@@ -266,6 +300,9 @@ def load_backgrounds(split: str, target: int) -> list[np.ndarray]:
             continue
         h, w = img.shape[:2]
         if min(h, w) < BG_SIZE:
+            continue
+        boxes_rows = _read_detect_rows(lbl_dir / f"{path.stem}.txt", w, h)
+        if boxes_rows is None:
             continue
         boxes = _read_boxes(lbl_dir / f"{path.stem}.txt", w, h)
         for _ in range(4):
@@ -293,7 +330,16 @@ def _crop_from_box(img: np.ndarray, box: list[float], pad_ratio: float = 0.12) -
     x2, y2 = min(w, x2 + pad_x), min(h, y2 + pad_y)
     if x2 - x1 < 12 or y2 - y1 < 12:
         return None
-    return cv2.resize(img[y1:y2, x1:x2], (SIZE, SIZE), interpolation=cv2.INTER_AREA)
+    crop = img[y1:y2, x1:x2]
+    ch, cw = crop.shape[:2]
+    scale = min(SIZE / float(cw), SIZE / float(ch))
+    nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
+    resized = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_AREA)
+    top, bottom = (SIZE - nh) // 2, SIZE - nh - (SIZE - nh) // 2
+    left, right = (SIZE - nw) // 2, SIZE - nw - (SIZE - nw) // 2
+    return cv2.copyMakeBorder(
+        resized, top, bottom, left, right, cv2.BORDER_REPLICATE
+    )
 
 
 def real_crops(
@@ -322,19 +368,22 @@ def real_crops(
         img = cv2.imread(str(img_path))
         if img is None:
             continue
-        for line in label_path.read_text(encoding="utf-8").splitlines():
-            parts = line.split()
-            if len(parts) < 5:
-                continue
-            cls_id = int(parts[0])
+        h, w = img.shape[:2]
+        rows = _read_detect_rows(label_path, w, h)
+        if rows is None:
+            continue
+        for cls_id, cx, cy, bw, bh in rows:
             if cls_id >= len(names):
                 continue
-            code = resolve_class(names[cls_id], cls_id)["code"]
+            meta = resolve_class(names[cls_id], cls_id)
+            if meta.get("non_sign") or meta.get("unconfirmed_mapping"):
+                continue
+            code = meta["code"]
             if code not in CLASS_CODES or code == BACKGROUND:
                 continue
             if len(out[code]) >= cap:
                 continue
-            crop = _crop_from_box(img, [float(v) for v in parts[1:5]])
+            crop = _crop_from_box(img, [cx, cy, bw, bh])
             if crop is not None:
                 out[code].append(crop)
     return out
@@ -474,6 +523,26 @@ def save(path: Path, img: np.ndarray, quality: int = 92) -> None:
     cv2.imwrite(str(path), img, [cv2.IMWRITE_JPEG_QUALITY, quality])
 
 
+def deduplicate_crops(train, val) -> dict[str, int]:
+    """Keep validation separate and discard label conflicts before augmentation."""
+    groups = defaultdict(list)
+    for split, by_class in (("val", val), ("train", train)):
+        for code, crops in by_class.items():
+            for crop in crops:
+                key = (crop.shape, hashlib.sha256(crop.tobytes()).digest())
+                groups[key].append((split, code, crop))
+            crops.clear()
+    counts = {"conflicts": 0, "duplicates": 0}
+    for entries in groups.values():
+        if len({item[1] for item in entries}) > 1:
+            counts["conflicts"] += len(entries)
+            continue
+        split, code, crop = entries[0]
+        (val if split == "val" else train)[code].append(crop)
+        counts["duplicates"] += len(entries) - 1
+    return counts
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=str(OUT))
@@ -514,7 +583,8 @@ def main() -> None:
             added += len(take)
     print(f"[EXT] +{added} crop thật từ external_train (đã loại {len(holdout)} stem holdout)")
 
-    real_codes = set(real_train) | set(real_val)
+    print("[REAL] Removed before augmentation:", deduplicate_crops(real_train, real_val))
+    real_codes = {code for group in (real_train, real_val) for code, crops in group.items() if crops}
     print(f"[REAL] train {sum(len(v) for v in real_train.values())} crop · "
           f"val {sum(len(v) for v in real_val.values())} crop · "
           f"{len(real_codes)} mã có ảnh thật")

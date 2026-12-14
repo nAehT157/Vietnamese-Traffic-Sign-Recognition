@@ -4,7 +4,7 @@ Subcommands:
   propose     Sinh đề xuất nhãn cho ảnh mới
   review      Dựng review.html để duyệt nhãn
   run         Chạy đánh giá end-to-end trên real_eval
-  crossroute  Đánh giá cross-route
+  crossroute  Đánh giá cross-route (cần bộ Kaggle 52 lớp tùy chọn)
   hardcase    Dựng bundle hard-case (auto + pole_4signs)
 """
 
@@ -42,9 +42,6 @@ def main() -> None:
         print(f"Lệnh không hợp lệ: {command}")
         print("Dùng --help để xem danh sách.")
         raise SystemExit(2)
-    if len(sys.argv) > 2 and sys.argv[2] in ("-h", "--help"):
-        print(COMMANDS[command][1])
-        return
     if len(sys.argv) > 2 and sys.argv[2] in ("-h", "--help"):
         print(COMMANDS[command][1])
         return

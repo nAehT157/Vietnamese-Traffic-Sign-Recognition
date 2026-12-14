@@ -102,11 +102,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <h2 id="imgName">—</h2>
     <div class="meta" id="imgMeta"></div>
     <div class="meta" id="imgState" style="margin-top:4px"></div>
+    <div class="meta" id="imgFlags" style="margin-top:4px;color:#fbbf24"></div>
   </div>
   <div id="boxList"></div>
   <div id="hint">
     Kéo chuột trên ảnh để thêm box. Bấm vào box để chọn; kéo góc phải-dưới để đổi kích thước;
-    phím Delete để xoá; ←/→ để chuyển ảnh. Nhãn phải liệt kê <b>đủ mọi biển</b> trong ảnh.
+    phím Delete để xoá; ←/→ để chuyển ảnh. Nhãn phải liệt kê <b>đủ mọi biển</b> trong ảnh.<br>
+    <b>R.303 / bảng chỉ hướng Đà Lạt:</b> xem `docs/DA_LAT_REVIEW_V2.md` và overlay zoom;
+    không tự sửa `labels_bundle.json` khi chưa duyệt tay.
   </div>
   <div id="foot">
     <label class="chk"><input type="checkbox" id="seenChk"/> Ảnh đã từng dùng để chỉnh code/mẫu (seen)</label>
@@ -180,6 +183,8 @@ function render() {
   document.getElementById("imgName").textContent = im.name;
   document.getElementById("imgMeta").textContent =
     im.w + " × " + im.h + " px";
+  document.getElementById("imgFlags").textContent =
+    (im.flags && im.flags.length) ? "Cờ duyệt: " + im.flags.join(" · ") : "";
   document.getElementById("seenChk").checked = !!im.seen;
   document.getElementById("confirmedChk").checked = !!im.confirmed;
   updateStateBadge();
@@ -419,6 +424,16 @@ def main() -> None:
     parser.add_argument("--proposals", default=str(PROPOSALS_DIR))
     parser.add_argument("--labels", default=str(LABELS_DIR))
     parser.add_argument("--out", default=str(EVAL_DIR / "review.html"))
+    parser.add_argument(
+        "--only-unconfirmed",
+        action="store_true",
+        help="Chỉ đưa các ảnh chưa confirmed vào công cụ duyệt.",
+    )
+    parser.add_argument(
+        "--queue",
+        default=str(EVAL_DIR / "review_queue_task.json"),
+        help="JSON hàng đợi để lấy cờ ưu tiên (R.303, bảng Đà Lạt, …).",
+    )
     args = parser.parse_args()
 
     images_dir = Path(args.images)
@@ -431,6 +446,25 @@ def main() -> None:
         return
 
     existing = load_labels(labels_dir)
+    if args.only_unconfirmed:
+        images = [p for p in images if not bool(existing.get(p.name, {}).get("confirmed", False))]
+        if not images:
+            print("[OK] Không còn ảnh chưa confirmed.")
+            return
+
+    flags_by_image: dict[str, list[str]] = {}
+    queue_path = Path(args.queue)
+    if queue_path.exists():
+        try:
+            queue = json.loads(queue_path.read_text(encoding="utf-8"))
+            for item in queue.get("items", []):
+                name = Path(str(item.get("image", ""))).name
+                flags = [str(f) for f in (item.get("flags") or []) if f]
+                if name and flags:
+                    flags_by_image[name] = flags
+        except Exception as exc:
+            print(f"[WARN] Không đọc được queue flags: {exc}")
+
     proposal_files: dict[str, dict] = {}
     if proposals_dir.exists():
         for p in proposals_dir.glob("*.json"):
@@ -468,6 +502,7 @@ def main() -> None:
             "dataUrl": data_url,
             "seen": bool(source.get("seen", False)),
             "confirmed": bool(source.get("confirmed", False)),
+            "flags": flags_by_image.get(path.name, []),
             "boxes": boxes,
             "_source": "label" if path.name in existing else ("proposal" if path.name in proposal_files else "empty"),
         })

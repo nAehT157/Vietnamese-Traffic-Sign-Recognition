@@ -29,7 +29,6 @@ from ultralytics import YOLO
 
 PROJECT = Path(__file__).resolve().parents[2]
 N82 = yaml.safe_load((PROJECT / "preprocessing_output" / "data_82.yaml").read_text(encoding="utf-8"))["names"]
-N52 = yaml.safe_load((PROJECT / "preprocessing_output" / "data_kaggle_external.yaml").read_text(encoding="utf-8"))["names"]
 
 
 def norm(s: str) -> str:
@@ -97,13 +96,17 @@ def main() -> None:
     parser.add_argument("--out", default=str(PROJECT / "preprocessing_output" / "crossroute_eval.json"))
     args = parser.parse_args()
 
+    kag_root = PROJECT / "preprocessing_output" / "yolo_kaggle_external"
+    config = kag_root.parent / "data_kaggle_external.yaml"
+    if not config.is_file() or not all((kag_root / folder / "test").is_dir() for folder in ("images", "labels")):
+        parser.error("Crossroute cần bộ Kaggle 52 lớp tùy chọn gồm yolo_kaggle_external và data_kaggle_external.yaml.")
+    names52 = yaml.safe_load(config.read_text(encoding="utf-8"))["names"]
     n82_norm = {norm(x): j for j, x in enumerate(N82)}
-    m52 = {i: n82_norm[norm(name)] for i, name in enumerate(N52) if norm(name) in n82_norm}
+    m52 = {i: n82_norm[norm(name)] for i, name in enumerate(names52) if norm(name) in n82_norm}
     keep52 = set(m52)
     keep82 = set(m52.values())
     print(f"[MAP] {len(m52)} lớp trùng tên chính xác: " + ", ".join(N82[i] for i in sorted(keep82)))
 
-    kag_root = PROJECT / "preprocessing_output" / "yolo_kaggle_external"
     ext_root = PROJECT / "dataset" / "external_train" / "dataset"
     out_kag = PROJECT / "preprocessing_output" / "yolo_kaggle_82eval"
     out_ext = PROJECT / "preprocessing_output" / "yolo_ext82_eval"

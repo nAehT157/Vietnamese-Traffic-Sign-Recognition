@@ -1,7 +1,7 @@
 """CLI huấn luyện VN-TSR.
 
 Subcommands:
-  detector    Train YOLO11s trên official82
+  detector    Fine-tune YOLOv8s từ best.pt trên tập 82 lớp
   clean-ext   Fine-tune detector trên tập clean mở rộng
   classifier  Train classifier QCVN (344 lớp, khóa fliplr/flipud/erasing)
 """
@@ -17,7 +17,7 @@ sys.path.insert(0, str(PROJECT))
 from scripts._impl import train_clean_ext, train_official82, train_qcvn257_cls  # noqa: E402
 
 COMMANDS = {
-    "detector": (train_official82.main, "Train YOLO11s official82"),
+    "detector": (train_official82.main, "Fine-tune YOLOv8s từ best.pt trên tập 82 lớp"),
     "clean-ext": (train_clean_ext.main, "Fine-tune detector clean-ext"),
     "classifier": (train_qcvn257_cls.main, "Train classifier QCVN"),
 }
@@ -32,9 +32,6 @@ def main() -> None:
         print(f"Lệnh không hợp lệ: {command}")
         print("Dùng --help để xem danh sách.")
         raise SystemExit(2)
-    if len(sys.argv) > 2 and sys.argv[2] in ("-h", "--help"):
-        print(COMMANDS[command][1])
-        return
     if len(sys.argv) > 2 and sys.argv[2] in ("-h", "--help"):
         print(COMMANDS[command][1])
         return
