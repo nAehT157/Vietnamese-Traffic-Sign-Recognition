@@ -1,5 +1,7 @@
 # Hard-case test report — 03/12/2026
 
+> **Tài liệu lịch sử.** Đây là báo cáo hard-case cũ, không phải điểm official82/test hiện tại. Nguồn số hiện tại: `docs/EVALUATION_PROTOCOL.md`.
+
 ## 1. Model 82 — test 82 lớp
 
 - Ảnh: **1.016**

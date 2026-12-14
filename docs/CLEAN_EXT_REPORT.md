@@ -1,5 +1,7 @@
 # So sánh detector cũ vs clean_ext
 
+> **Tài liệu lịch sử.** Số liệu thuộc lượt so sánh cũ; không dùng làm điểm chính thức hiện tại. Nguồn số hiện tại: `docs/EVALUATION_PROTOCOL.md`.
+
 ## 1. Official82 test @640 (baseline cũ bị leak một phần test)
 
 | Chỉ số | best.pt (cũ) | best_clean_ext.pt |

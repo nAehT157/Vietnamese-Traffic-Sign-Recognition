@@ -1,6 +1,6 @@
 # Backend — thay đổi độ chính xác & xử lý "không đoán đại"
 
-Cập nhật 03/12/2026.
+> **Tài liệu lịch sử (03/12/2026).** Các số liệu trong file này không phải kết quả official82/test hiện tại và không dùng để hiển thị độ chính xác model. Nguồn số hiện tại: `docs/EVALUATION_PROTOCOL.md`.
 
 ## 1. Những gì đã sửa
 

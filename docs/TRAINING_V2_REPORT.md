@@ -1,5 +1,7 @@
 # Báo cáo train lại classifier + detector
 
+> **Tài liệu lịch sử.** Số liệu trong file này thuộc các lượt thử nghiệm cũ, không phải điểm chính thức của `backend/models/best.pt` hiện tại. Nguồn số hiện tại: `docs/EVALUATION_PROTOCOL.md` và `backend/models/metrics.json`.
+
 ## 1. Classifier tầng 2 (crop thật official82/val)
 
 - Model trước: `backend\models\best_cls257.pt`
