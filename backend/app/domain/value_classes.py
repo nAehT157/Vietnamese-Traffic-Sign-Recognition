@@ -14,7 +14,7 @@ from typing import Any
 SPEED_VALUES: tuple[int, ...] = (10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100, 110, 120)
 R306_VALUES: tuple[int, ...] = (30, 40, 50, 60, 70, 80)
 P115_VALUES: tuple[str, ...] = (
-    "1.5", "2", "2.5", "3.5", "5", "6", "7", "8", "10", "12", "15", "18", "20", "25", "30",
+    "1.5", "2", "2.5", "3", "3.5", "4", "5", "6", "7", "8", "10", "12", "15", "18", "20", "25", "30",
 )
 P116_VALUES: tuple[str, ...] = ("4", "5", "6", "7", "8", "10", "12")
 P117_VALUES: tuple[str, ...] = (
@@ -23,6 +23,20 @@ P117_VALUES: tuple[str, ...] = (
 P118_VALUES: tuple[str, ...] = ("2.0", "2.2", "2.5", "2.8", "3.0", "3.2", "3.5")
 
 VALUE_CLASSES: dict[str, dict[str, Any]] = {}
+
+
+def _action_vi(base_code: str, value_text: str) -> str:
+    if base_code == "P.115":
+        return f"Cấm các xe có tổng trọng lượng (kể cả hàng hóa) vượt quá {value_text}."
+    if base_code == "P.116":
+        return f"Cấm các xe có tải trọng trên một trục vượt quá {value_text}."
+    if base_code == "P.117":
+        return f"Cấm các xe có chiều cao toàn bộ (kể cả hàng hóa) vượt quá {value_text}."
+    if base_code == "P.118":
+        return f"Hạn chế các xe có chiều ngang toàn bộ vượt quá {value_text}."
+    if base_code == "R.306":
+        return f"Bắt buộc các xe cơ giới chạy với tốc độ tối thiểu {value_text}."
+    return f"Biển báo cấm/hiệu lệnh theo trị số {value_text} ghi trên biển."
 
 
 def _add(
@@ -43,8 +57,9 @@ def _add(
         "file": f"{code}.png",
         "template_code": code,
         "name_en": f"QCVN {code}",
-        "action_vi": "Biển báo cấm/hiệu lệnh theo trị số ghi trên biển.",
-        "visual_cue": "Hình tròn viền đỏ, chữ số đen ở trung tâm",
+        "action_vi": _action_vi(base_code, value_text),
+        "visual_cue": "Hình tròn viền đỏ, chữ số đen ở trung tâm" if base_code != "R.306"
+        else "Hình tròn nền xanh lam, chữ số trắng ở trung tâm",
     }
 
 

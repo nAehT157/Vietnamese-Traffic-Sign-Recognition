@@ -11,6 +11,7 @@ Implements a transparent 5-stage pipeline for QCVN 41:2019/BGTVT recognition:
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import math
 import os
@@ -43,14 +44,49 @@ from app.services.sign_number_refiner import HEIGHT_CODES, refine_number_sign
 from app.services.sign_segmentation import locate_sign, segment_and_enhance
 from app.services.sign_symbol_refiner import (
     distinguish_123_124,
+    distinguish_123_124_evidence,
     distinguish_124_variants,
+    distinguish_124_variants_evidence,
+    distinguish_p130_p131a_evidence,
     distinguish_uturn_split,
+    distinguish_uturn_split_evidence,
+    has_red_diagonal,
 )
 from app.services.sign_value_reader import PLACE_TEXT_CODES, read_place_text, read_sign_value
 from app.services.stop_verifier import StopVerifier
 from app.services.warning_verifier import WarningVerifier
 
 logger = logging.getLogger(__name__)
+
+# P2 preprocessing trade-off flags.  Both stay off unless the 72-image A/B
+# gate (TP up, no extra wrong codes, no verified FP, precision drop <= 0.5pp,
+# negatives100 clean) is met on the reference 72 images.
+DEFAULT_ENABLE_LETTERBOX_TRIM = False
+DEFAULT_ENABLE_SMALL_RAW_PAD = False
+# Fix 06 experiment flags, finalized by Fix 07 GPU A/B gates (val685 + acceptance):
+#  - relative_classifier_crop: FAIL precision gate on val685 (drop 0.79pp > 0.35pp) -> keep OFF.
+#  - concordant_review_gate: FAIL negatives100 strict zero (bg_00012.jpg R.415a) -> keep OFF.
+#  - green_guide_require_cls: PASS all Fix07 hard gates (no regression) -> default ON.
+DEFAULT_ENABLE_RELATIVE_CLASSIFIER_CROP = False
+DEFAULT_ENABLE_CONCORDANT_REVIEW_GATE = False
+DEFAULT_ENABLE_GREEN_GUIDE_REQUIRE_CLS = True
+# Fix 08 experiment flag: review-only recovery for edge-clipped boxes that
+# fail the strict colour gate but have strong structure+colour evidence.
+# Kept OFF by default until the control gate passes; never verifies.
+DEFAULT_ENABLE_EDGE_CLIPPED_REVIEW_GATE = False
+# Stage 3.3 winning operating point (A4 asymmetric, finalized after GPU A/B
+# and Hard Gates; see docs/STAGE3_3_C2_RECALL_AND_TILING.md).
+DEFAULT_YOLO_CONF = 0.35
+DEFAULT_TILING_MIN_SIDE = 800
+DEFAULT_ENABLE_LOW_CONF_CLS_GATE = True
+# At the winning base confidence the asymmetric multiscale+tile thresholds are
+# fixed at 0.25; explicit per-call multiscale_conf/tile_conf still override.
+DEFAULT_MULTISCALE_CONF = 0.25
+DEFAULT_TILE_CONF = 0.25
+# Stage 3.3 experiment flag (finalized OFF): a broad circle-aspect review guard
+# demoted real elongated circular signs (R.415a/P.131a/P.127) on clean test and
+# was not kept as a default.  Kept as an explicit opt-in experiment only.
+DEFAULT_ENABLE_CIRCLE_ASPECT_REVIEW = False
 
 
 def _classifier_debug_entry(result: dict[str, Any] | None, *, ran: bool, missing_reason: str = "") -> dict[str, Any]:
@@ -165,8 +201,31 @@ def encode_png_data_url(bgr: np.ndarray) -> str:
     return f"data:image/png;base64,{b64}"
 
 
-def compute_image_stats(bgr: np.ndarray) -> dict[str, float]:
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+def _valid_auxiliary_time_text(text: str) -> bool:
+    """Validate common Vietnamese time-range texts on S.508 auxiliary plates.
+
+    Accepts both ``6:00-22:00`` / ``7:30-10:30`` and hour-only shorthand such as
+    ``6h-8h`` / ``22h-5h`` (also ``6h00-8h00``).  Rejects unrelated text.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    match = re.search(
+        r"(?<!\d)(\d{1,2})\s*(?::|[hH])\s*(\d{2})?\s*[-–—]\s*"
+        r"(\d{1,2})\s*(?::|[hH])\s*(\d{2})?(?!\d)",
+        raw,
+    )
+    if not match:
+        return False
+    h1 = int(match.group(1))
+    m1 = int(match.group(2) or 0)
+    h2 = int(match.group(3))
+    m2 = int(match.group(4) or 0)
+    return 0 <= h1 <= 24 and 0 <= m1 <= 59 and 0 <= h2 <= 24 and 0 <= m2 <= 59
+
+
+def _image_stats_from_region(region: np.ndarray) -> dict[str, float]:
+    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
     mean_lum = float(np.mean(gray))
     rms_contrast = float(np.std(gray))
     hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
@@ -182,8 +241,179 @@ def compute_image_stats(bgr: np.ndarray) -> dict[str, float]:
     }
 
 
+def detect_letterbox_content(bgr: np.ndarray) -> dict[str, Any]:
+    """Detect contiguous uniform near-black letterbox strips at image borders.
+
+    The detection is ratio/shape based (no fixed pixel height): it requires
+    near-solid dark rows/columns at the edge, a plausible total trim ratio,
+    and a remaining content region with real luminance variation.  True night
+    photos and genuine dark backgrounds therefore stay untouched.
+    """
+    if bgr is None or bgr.size == 0 or bgr.ndim < 2:
+        return {
+            "content_bbox": [0, 0, 0, 0],
+            "trimmed_px": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+            "applied": False,
+            "reason": "empty_image",
+        }
+    h, w = bgr.shape[:2]
+    full = [0, 0, w, h]
+    if h < 16 or w < 16:
+        return {
+            "content_bbox": full,
+            "trimmed_px": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+            "applied": False,
+            "reason": "image_too_small",
+        }
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    max_ch = bgr.max(axis=2)
+    dark = max_ch <= 20
+
+    def row_is_uniform_black(y: int, x1: int, x2: int) -> bool:
+        row_dark = dark[y, x1:x2]
+        row_gray = gray[y, x1:x2]
+        return bool(
+            row_dark.size > 0
+            and float(np.mean(row_dark)) >= 0.995
+            and float(np.mean(row_gray)) <= 12.0
+            and float(np.std(row_gray)) <= 3.0
+        )
+
+    def col_is_uniform_black(x: int, y1: int, y2: int) -> bool:
+        col_dark = dark[y1:y2, x]
+        col_gray = gray[y1:y2, x]
+        return bool(
+            col_dark.size > 0
+            and float(np.mean(col_dark)) >= 0.995
+            and float(np.mean(col_gray)) <= 12.0
+            and float(np.std(col_gray)) <= 3.0
+        )
+
+    max_trim_v = max(0, int(0.45 * h))
+    max_trim_h = max(0, int(0.45 * w))
+    top = 0
+    while top < max_trim_v and row_is_uniform_black(top, 0, w):
+        top += 1
+    if top >= max_trim_v:
+        top = 0  # reaching the cap means this is likely a dark scene, not padding
+    bottom = 0
+    while bottom < max_trim_v and row_is_uniform_black(h - 1 - bottom, 0, w):
+        bottom += 1
+    if bottom >= max_trim_v:
+        bottom = 0
+    if top + bottom > int(0.70 * h):
+        top = bottom = 0
+    if top == 1:
+        top = 0
+    if bottom == 1:
+        bottom = 0
+    y1, y2 = top, h - bottom
+    if y2 - y1 < 16:
+        top = bottom = 0
+        y1, y2 = 0, h
+
+    left = 0
+    while left < max_trim_h and col_is_uniform_black(left, y1, y2):
+        left += 1
+    if left >= max_trim_h:
+        left = 0
+    right = 0
+    while right < max_trim_h and col_is_uniform_black(w - 1 - right, y1, y2):
+        right += 1
+    if right >= max_trim_h:
+        right = 0
+    if left + right > int(0.70 * w):
+        left = right = 0
+    if left == 1:
+        left = 0
+    if right == 1:
+        right = 0
+    x1, x2 = left, w - right
+    if x2 - x1 < 16:
+        left = right = 0
+        x1, x2 = 0, w
+
+    trimmed = {"top": top, "bottom": bottom, "left": left, "right": right}
+    if not any(trimmed.values()):
+        return {
+            "content_bbox": full,
+            "trimmed_px": trimmed,
+            "applied": False,
+            "reason": "no_uniform_dark_border",
+        }
+    content_area = float((x2 - x1) * (y2 - y1))
+    if content_area < 0.20 * float(w * h):
+        return {
+            "content_bbox": full,
+            "trimmed_px": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+            "applied": False,
+            "reason": "content_area_too_small",
+            "candidate_trimmed_px": trimmed,
+        }
+    content_gray = gray[y1:y2, x1:x2]
+    content_mean = float(np.mean(content_gray))
+    content_std = float(np.std(content_gray))
+    non_black_fraction = float(np.mean(content_gray > 16))
+    if content_mean < 8.0 or content_std < 5.0 or non_black_fraction < 0.03:
+        return {
+            "content_bbox": full,
+            "trimmed_px": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+            "applied": False,
+            "reason": "remaining_content_looks_dark",
+            "candidate_trimmed_px": trimmed,
+        }
+    return {
+        "content_bbox": [int(x1), int(y1), int(x2), int(y2)],
+        "trimmed_px": trimmed,
+        "applied": True,
+        "reason": "removed_uniform_dark_border",
+    }
+
+
+def compute_image_stats(
+    bgr: np.ndarray,
+    *,
+    trim_letterbox: bool = False,
+    content_bbox: list[int] | tuple[int, ...] | None = None,
+) -> dict[str, float]:
+    region = bgr
+    if content_bbox is not None and bgr is not None and bgr.ndim >= 2:
+        h, w = bgr.shape[:2]
+        x1, y1, x2, y2 = (int(v) for v in content_bbox)
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w, x2), min(h, y2)
+        if x2 > x1 and y2 > y1:
+            region = bgr[y1:y2, x1:x2]
+    elif trim_letterbox and bgr is not None and bgr.size:
+        info = detect_letterbox_content(bgr)
+        if info.get("applied"):
+            x1, y1, x2, y2 = info["content_bbox"]
+            region = bgr[y1:y2, x1:x2]
+    return _image_stats_from_region(region)
+
+
 def compute_psnr(ref_bgr: np.ndarray, target_bgr: np.ndarray) -> float:
-    mse = float(np.mean((ref_bgr.astype(np.float32) - target_bgr.astype(np.float32)) ** 2))
+    # Stage 3.4 performance-only optimization: uint8 3-channel MSE via OpenCV
+    # SIMD absdiff + float32 square mean.  Mathematically equivalent to the
+    # float32 subtraction/square formula (exact for uint8 inputs) and keeps the
+    # same 2-decimal result while cutting ~6 ms per call on fast_stream frames.
+    if (
+        isinstance(ref_bgr, np.ndarray)
+        and isinstance(target_bgr, np.ndarray)
+        and ref_bgr.dtype == np.uint8
+        and target_bgr.dtype == np.uint8
+        and ref_bgr.shape == target_bgr.shape
+        and ref_bgr.ndim == 3
+        and ref_bgr.shape[2] == 3
+    ):
+        diff = cv2.absdiff(ref_bgr, target_bgr)
+        squared = cv2.multiply(diff, diff, dtype=cv2.CV_32F)
+        means = cv2.mean(squared)
+        mse = float((means[0] + means[1] + means[2]) / 3.0)
+    else:
+        mse = float(
+            np.mean((ref_bgr.astype(np.float32) - target_bgr.astype(np.float32)) ** 2)
+        )
     if mse < 1e-6:
         return 99.0
     return round(10.0 * math.log10((255.0 ** 2) / mse), 2)
@@ -261,7 +491,10 @@ class TrafficSignVisionEngine:
         self.templates: dict[str, dict[str, Any]] = {}
         self.yolo_model = None
         self._detector_value_codes_cache: set[str] | None = None
+        self._detector_codes_cache: set[str] | None = None
         self.yolo_model_path: str | None = None
+        self._dense_detector_model = None
+        self._dense_detector_path: str | None = None
         self.cls_model = None
         self.cls_model_path: str | None = None
         self._device_requested = os.environ.get("VISION_DEVICE", "auto")
@@ -271,7 +504,7 @@ class TrafficSignVisionEngine:
         self._inference_fallback_events: list[dict[str, str]] = []
         self._qcvn_thumb_cache: dict[str, str] = {}
         self._ocr_calls = 0
-        self._ocr_max_calls = 2
+        self._ocr_max_calls = 3
         self._proposal_seq = 0
         self._debug_images = True
         self.prohibitory_matcher = ProhibitoryMatcher()
@@ -340,7 +573,7 @@ class TrafficSignVisionEngine:
         self._load_classifier_model()
 
     def _load_classifier_model(self) -> None:
-        """Loads the 344-class QCVN second-stage classifier (best_cls257.pt)."""
+        """Loads the QCVN second-stage classifier (best_cls257.pt, 346 classes)."""
         if not self.models_dir.exists():
             return
         candidates: list[Path] = []
@@ -462,6 +695,7 @@ class TrafficSignVisionEngine:
                 )
             self.yolo_model = model
             self._detector_value_codes_cache = None
+            self._detector_codes_cache = None
             self._yolo_device = self._select_device()
             try:
                 self.yolo_model_path = str(path_obj.resolve().relative_to(self.project_root.resolve()))
@@ -574,6 +808,7 @@ class TrafficSignVisionEngine:
                 entry = {
                     "source": "yolo",
                     "tag": tag,
+                    "proposal_source": tag,
                     "proposal_id": proposal_id,
                     "det_bbox": [x1, y1, x2, y2],
                     "det_frame_shape": [int(fh), int(fw)],
@@ -616,6 +851,7 @@ class TrafficSignVisionEngine:
                 "cls_id": cls_id,
                 "label": raw_label,
                 "tag": tag,
+                "proposal_source": tag,
                 "proposal_id": proposal_id,
             })
         return out
@@ -652,6 +888,7 @@ class TrafficSignVisionEngine:
                     debug.append({
                         "source": "yolo",
                         "tag": prop.get("tag", "base"),
+                        "proposal_source": prop.get("proposal_source") or prop.get("tag", "base"),
                         "proposal_id": prop.get("proposal_id"),
                         "det_bbox": list(prop["bbox"]),
                         "label": prop.get("label", ""),
@@ -669,17 +906,24 @@ class TrafficSignVisionEngine:
         candidates: list[dict[str, Any]],
         coverage_thresh: float = 0.50,
         debug: list[dict[str, Any]] | None = None,
+        prefer_higher_conf: bool = False,
     ) -> None:
         """Adds tile/scale proposals only when the base pass missed the sign.
 
         A partial tile box inside a full base box is discarded; a full tile box
-        that contains a small base box is kept.
+        that contains a small base box is kept.  With ``prefer_higher_conf``
+        (Stage 3.3 low-confidence gate mode), a higher-confidence multiscale/tile
+        proposal replaces a lower-confidence base box covering the same sign
+        instead of being discarded; otherwise lowering the base threshold can
+        let a weak wrong-class base box suppress the correct tile/scale box.
         """
         for cand in candidates:
             box = cand["bbox"]
             c_area = max(1.0, float((box[2] - box[0]) * (box[3] - box[1])))
+            cand_conf = float(cand.get("conf", 0.0))
             covered = False
-            for existing in target:
+            lower_covering: list[int] = []
+            for idx, existing in enumerate(target):
                 obox = existing["bbox"]
                 o_area = max(1.0, float((obox[2] - obox[0]) * (obox[3] - obox[1])))
                 inter = max(0, min(box[2], obox[2]) - max(box[0], obox[0])) * max(
@@ -689,6 +933,18 @@ class TrafficSignVisionEngine:
                     inter / max(1.0, min(c_area, o_area)) >= coverage_thresh
                     and c_area <= 1.35 * o_area
                 ):
+                    existing_conf = float(existing.get("conf", 0.0))
+                    if (
+                        prefer_higher_conf
+                        and cand_conf > existing_conf + 1e-9
+                        # Only a comparable-size duplicate may replace the
+                        # existing box; a partial multiscale/tile box inside a
+                        # full base sign box must stay discarded (e.g. the
+                        # full P.115-3t gate asset).
+                        and c_area >= 0.70 * o_area
+                    ):
+                        lower_covering.append(idx)
+                        continue
                     covered = True
                     break
             if covered:
@@ -696,14 +952,30 @@ class TrafficSignVisionEngine:
                     debug.append({
                         "source": "yolo",
                         "tag": cand.get("tag", "multiscale"),
+                        "proposal_source": cand.get("proposal_source") or cand.get("tag", "multiscale"),
                         "proposal_id": cand.get("proposal_id"),
                         "det_bbox": list(box),
                         "label": cand.get("label", ""),
-                        "yolo_conf": round(float(cand.get("conf", 0.0)), 4),
+                        "yolo_conf": round(cand_conf, 4),
                         "status": "dedup_dropped",
                         "reject_reason": "covered_by_existing",
                     })
             else:
+                if lower_covering:
+                    for idx in sorted(set(lower_covering), reverse=True):
+                        old = target.pop(idx)
+                        if debug is not None:
+                            debug.append({
+                                "source": "yolo",
+                                "tag": old.get("tag", "base"),
+                                "proposal_source": old.get("proposal_source") or old.get("tag", "base"),
+                                "proposal_id": old.get("proposal_id"),
+                                "det_bbox": list(old.get("bbox", [])),
+                                "label": old.get("label", ""),
+                                "yolo_conf": round(float(old.get("conf", 0.0)), 4),
+                                "status": "dedup_dropped",
+                                "reject_reason": "covered_by_existing",
+                            })
                 target.append(cand)
 
     @staticmethod
@@ -867,6 +1139,130 @@ class TrafficSignVisionEngine:
         return source[Y1:Y2, X1:X2].copy()
 
     @staticmethod
+    def _relative_padded_raw_crop(
+        source: np.ndarray,
+        inner_box: list[int] | tuple[int, ...],
+    ) -> tuple[np.ndarray, list[int]] | None:
+        """Extra raw-classifier crop with 12% longest-side padding (min 1 px).
+
+        This is only for tiny signs (source_min_side < 32 px) and is never
+        used for colour/shape/segmentation evidence, which keep the context
+        crop with its existing padding.
+        """
+        if source is None or source.size == 0:
+            return None
+        h, w = source.shape[:2]
+        x1, y1, x2, y2 = (int(v) for v in inner_box)
+        if x2 <= x1 or y2 <= y1:
+            return None
+        side = max(x2 - x1, y2 - y1)
+        pad = max(1, int(round(0.12 * side)))
+        X1, Y1 = max(0, x1 - pad), max(0, y1 - pad)
+        X2, Y2 = min(w, x2 + pad), min(h, y2 + pad)
+        if X2 <= X1 or Y2 <= Y1:
+            return None
+        return source[Y1:Y2, X1:X2].copy(), [X1, Y1, X2, Y2]
+
+    @staticmethod
+    def _relative_padded_classifier_crop(
+        source: np.ndarray,
+        inner_box: list[int] | tuple[int, ...],
+        pad_ratio: float = 0.12,
+    ) -> tuple[np.ndarray, list[int]] | None:
+        """Fix 06 experiment: per-dimension relative padding from the exact source box.
+
+        Keeps aspect ratio, clamps at image edges and never drops a valid source
+        box through the context-crop 16 px gate or uses post-resize dimensions.
+        The context crop for colour/geometry remains the existing padded crop.
+        """
+        if source is None or source.size == 0:
+            return None
+        h, w = source.shape[:2]
+        x1, y1, x2, y2 = (int(v) for v in inner_box)
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w, x2), min(h, y2)
+        if x2 <= x1 or y2 <= y1:
+            return None
+        bw, bh = x2 - x1, y2 - y1
+        pad_x = max(1, int(round(float(pad_ratio) * bw)))
+        pad_y = max(1, int(round(float(pad_ratio) * bh)))
+        X1, Y1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
+        X2, Y2 = min(w, x2 + pad_x), min(h, y2 + pad_y)
+        if X2 <= X1 or Y2 <= Y1:
+            return None
+        return source[Y1:Y2, X1:X2].copy(), [X1, Y1, X2, Y2]
+
+    @staticmethod
+    def _touches_content_edge(
+        box: list[int] | tuple[int, ...],
+        content_bbox: list[int] | tuple[int, ...] | None,
+        letterbox_applied: bool,
+        tolerance: float = 2.0,
+    ) -> bool:
+        """True when a box touches a detected letterbox content border.
+
+        ``box`` and ``content_bbox`` must use the same working-frame
+        coordinates (the original canvas coordinates are preserved elsewhere;
+        no crop/shift is applied here).  Only active when the content-border
+        detector fired, so real dark/night scenes without artificial borders
+        are not treated as edge-clipped.
+        """
+        if not letterbox_applied or not content_bbox or len(content_bbox) != 4:
+            return False
+        if not box or len(box) != 4:
+            return False
+        bx1, by1, bx2, by2 = (float(v) for v in box)
+        cx1, cy1, cx2, cy2 = (float(v) for v in content_bbox)
+        tol = max(0.0, float(tolerance))
+        return bool(
+            bx1 <= cx1 + tol
+            or by1 <= cy1 + tol
+            or bx2 >= cx2 - tol
+            or by2 >= cy2 - tol
+        )
+
+    @staticmethod
+    def _raw_classifier_crop_mode(
+        *,
+        relative_classifier_crop: bool,
+        small_raw_pad: bool,
+        source_min_side: int,
+        has_exact: bool,
+    ) -> str:
+        """Fix 07 experiment preference for classifier raw-crop mode.
+
+        ``relative_classifier_crop`` always replaces ``small_raw_pad`` (no
+        overlapping/double padding).  Fix 08 records the *actual* input used
+        by ``_classify_257`` separately in ``raw_classifier_crop_mode`` at the
+        call site (see ``_actual_raw_classifier_crop_mode``); this helper stays
+        as the flag-priority selector.
+        """
+        if not has_exact:
+            return "exact_only"
+        if relative_classifier_crop:
+            return "relative_classifier_crop"
+        if small_raw_pad and 9 <= int(source_min_side or 0) < 32:
+            return "small_raw_pad"
+        return "exact_only"
+
+    @staticmethod
+    def _actual_raw_classifier_crop_mode(
+        *,
+        raw_crop_created: bool,
+        raw_crop_mode: str,
+        fallback: bool,
+    ) -> str:
+        """Fix 08: describe the exact array actually passed to _classify_257.
+
+        Default proposals use the context-padded ``crop`` (8% YOLO / 10%
+        fallback); only explicit relative/small_raw_pad paths pass a different
+        array.  Never label the context-padded input as ``exact_only``.
+        """
+        if raw_crop_created and raw_crop_mode:
+            return str(raw_crop_mode)
+        return "fallback_context_pad" if fallback else "context_pad_default"
+
+    @staticmethod
     def _letterbox_square(bgr: np.ndarray, size: int = 224) -> np.ndarray:
         """Resizes preserving aspect ratio and pads to a square (no distortion)."""
         if bgr is None or bgr.size == 0:
@@ -912,29 +1308,9 @@ class TrafficSignVisionEngine:
             return True
         return False
 
-    def _classify_257(self, crop: np.ndarray) -> dict[str, Any] | None:
-        if self.cls_model is None or crop is None or crop.size == 0:
+    def _cls_result_to_dict(self, res: Any) -> dict[str, Any] | None:
+        if res is None:
             return None
-        work = self._letterbox_square(crop, 224)
-        device = self._cls_device or self._select_device()
-        try:
-            res = self.cls_model.predict(
-                source=work, imgsz=224, verbose=False, device=device
-            )[0]
-            self._cls_device = device
-        except Exception as exc:
-            self._record_inference_error("classifier", device, exc)
-            if device == "cpu":
-                return None
-            try:
-                res = self.cls_model.predict(
-                    source=work, imgsz=224, verbose=False, device="cpu"
-                )[0]
-                self._cls_device = "cpu"
-                self._record_fallback("classifier", device, "cpu")
-            except Exception as exc2:
-                self._record_inference_error("classifier", "cpu", exc2)
-                return None
         probs = getattr(res, "probs", None)
         if probs is None:
             return None
@@ -962,6 +1338,93 @@ class TrafficSignVisionEngine:
             "top": top,
         }
 
+    def _classify_257(self, crop: np.ndarray) -> dict[str, Any] | None:
+        result = self._classify_257_many([crop])
+        return result[0] if result else None
+
+    def _classify_257_many(self, crops: list[np.ndarray]) -> list[dict[str, Any] | None]:
+        if self.cls_model is None or not crops:
+            return [None for _ in crops]
+        valid_indices = [
+            i for i, crop in enumerate(crops)
+            if crop is not None and getattr(crop, "size", 0) > 0
+        ]
+        if not valid_indices:
+            return [None for _ in crops]
+        # Keep the legacy 257-class archive C0 fixture bit-for-bit on its
+        # original single-image classifier path; batch only the active
+        # 346-class C2 classifier where the tiny batch-vs-single probability
+        # rounding does not flip legacy tie classes.
+        cls_path_norm = str(self.cls_model_path or "").replace("\\", "/")
+        if len(valid_indices) > 1 and "archive_c0_serving" in cls_path_norm:
+            out_legacy: list[dict[str, Any] | None] = [None for _ in crops]
+            for i in valid_indices:
+                out_legacy[i] = self._classify_257(crops[i])
+            return out_legacy
+        works = [self._letterbox_square(crops[i], 224) for i in valid_indices]
+        device = self._cls_device or self._select_device()
+        results: list[Any] | None = None
+        try:
+            raw_results = self.cls_model.predict(
+                source=works if len(works) > 1 else works[0],
+                imgsz=224, verbose=False, device=device,
+            )
+            results = list(raw_results)
+            if len(results) != len(works):
+                results = None
+            self._cls_device = device
+        except Exception as exc:
+            self._record_inference_error("classifier", device, exc)
+            if device != "cpu":
+                try:
+                    raw_results = self.cls_model.predict(
+                        source=works if len(works) > 1 else works[0],
+                        imgsz=224, verbose=False, device="cpu",
+                    )
+                    results = list(raw_results)
+                    if len(results) != len(works):
+                        results = None
+                    self._cls_device = "cpu"
+                    self._record_fallback("classifier", device, "cpu")
+                except Exception as exc2:
+                    self._record_inference_error("classifier", "cpu", exc2)
+                    results = None
+        if results is None:
+            # Preserve robustness: fall back to one-by-one classifier calls.
+            out: list[dict[str, Any] | None] = [None for _ in crops]
+            if device == "cpu":
+                return out
+            for pos, i in enumerate(valid_indices):
+                work = works[pos]
+                try:
+                    res = self.cls_model.predict(
+                        source=work, imgsz=224, verbose=False, device=device,
+                    )[0]
+                    out[i] = self._cls_result_to_dict(res)
+                except Exception:
+                    out[i] = None
+            return out
+        out = [None for _ in crops]
+        for pos, i in enumerate(valid_indices):
+            out[i] = self._cls_result_to_dict(results[pos])
+        return out
+
+    def _detector_codes(self) -> set[str]:
+        """All canonical QCVN codes present in the loaded detector's names."""
+        cached = getattr(self, "_detector_codes_cache", None)
+        if cached is not None:
+            return cached
+        codes: set[str] = set()
+        names = getattr(self.yolo_model, "names", None) if self.yolo_model is not None else None
+        values = names.values() if isinstance(names, dict) else (names or [])
+        for name in values:
+            meta = resolve_yolo_label(str(name))
+            code = str((meta or {}).get("code") or "")
+            if code:
+                codes.add(code)
+        self._detector_codes_cache = codes
+        return codes
+
     def _detector_value_codes(self) -> set[str]:
         """Value-class codes actually present in the loaded detector names."""
         cached = getattr(self, "_detector_value_codes_cache", None)
@@ -978,6 +1441,276 @@ class TrafficSignVisionEngine:
         self._detector_value_codes_cache = codes
         return codes
 
+    VALUE_REQUIRED_FAMILIES = frozenset({
+        "P.127", "P.115", "P.116", "P.117", "P.118", "P.119", "R.306",
+    })
+    VALUE_REVIEW_REASONS = frozenset({
+        "value_missing", "value_conflict", "value_evidence_insufficient",
+        "symbol_conflict", "symbol_conflict_p130_p131a",
+    })
+
+    @staticmethod
+    def _value_unit_for_code(code: str | None) -> str:
+        code_s = str(code or "")
+        meta = VALUE_CLASSES.get(code_s)
+        if meta is not None:
+            value_text = str(meta.get("value_text") or "")
+            if value_text.endswith("km/h"):
+                return "km/h"
+            if value_text.endswith("t"):
+                return "t"
+            if value_text.endswith("m"):
+                return "m"
+        if code_s.startswith("P.127") or code_s.startswith("R.306"):
+            return "km/h"
+        if code_s in ("P.115", "P.116"):
+            return "t"
+        if code_s in ("P.117", "P.118", "P.119"):
+            return "m"
+        return ""
+
+    @classmethod
+    def _is_value_specific(cls, code: str | None) -> bool:
+        code_s = str(code or "")
+        if code_s in cls.VALUE_REQUIRED_FAMILIES:
+            return False
+        if code_s in VALUE_CLASSES:
+            return True
+        if code_s.startswith("P.127-") or code_s.startswith("R.306-"):
+            return True
+        return bool(re.match(r"^P\.11[5-9]-\d", code_s))
+
+    @classmethod
+    def _code_value_meta(cls, code: str | None) -> dict[str, Any]:
+        code_s = str(code or "")
+        meta = VALUE_CLASSES.get(code_s)
+        if meta is not None:
+            return {
+                "requires_value": True,
+                "specific": True,
+                "base_code": str(meta.get("base_code") or cls._value_base(code_s)),
+                "value_text": str(meta.get("value_text") or ""),
+                "unit": cls._value_unit_for_code(code_s),
+            }
+        if code_s in cls.VALUE_REQUIRED_FAMILIES:
+            return {
+                "requires_value": True,
+                "specific": False,
+                "base_code": code_s,
+                "value_text": "",
+                "unit": cls._value_unit_for_code(code_s),
+            }
+        return {
+            "requires_value": False,
+            "specific": False,
+            "base_code": cls._value_base(code_s),
+            "value_text": "",
+            "unit": "",
+        }
+
+    @classmethod
+    def _finalize_detection_payload(
+        cls,
+        payload: dict[str, Any],
+        *,
+        value_evidence: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Fix 08 final-payload invariant across YOLO, fallback and merge.
+
+        A family code that needs a numeric value must not be verified without a
+        value/unit; contradictory value evidence must stay review-only; generic
+        family codes never display a concrete-number template.  This method is
+        idempotent and safe to call from both _make_detection and final merge.
+        """
+        if not isinstance(payload, dict):
+            return payload
+        code = str(payload.get("code") or "")
+        spec = cls._code_value_meta(code)
+        evidence = dict(value_evidence or payload.get("value_evidence") or {})
+        flags = dict(payload.get("value_flags") or {})
+        if evidence:
+            flags.setdefault("conflict", bool(evidence.get("conflict")))
+            flags.setdefault("independent", bool(evidence.get("independent")))
+            flags.setdefault("source", str(evidence.get("source") or payload.get("value_source") or ""))
+            flags.setdefault("votes", list(evidence.get("votes") or []))
+        value_text = str(payload.get("value_text") or "").strip()
+        value_num = str(payload.get("value") or "").strip()
+        unit = str(payload.get("value_unit") or payload.get("unit") or "").strip()
+        if not unit and value_text:
+            match = re.search(r"([a-zA-Z/]+)$", value_text)
+            if match:
+                unit = match.group(1)
+        expected_unit = str(spec.get("unit") or "")
+        expected_text = str(spec.get("value_text") or "")
+
+        value_missing = False
+        value_conflict = bool(flags.get("conflict")) or str(payload.get("review_reason") or "") in (
+            "value_conflict", "value_evidence_insufficient"
+        )
+        if spec.get("requires_value"):
+            if spec.get("specific"):
+                # Consistency check between the specific code's value/unit and
+                # the displayed value_text/value fields.  If no value was read
+                # at all, the code itself is only a display prior (source=code,
+                # confidence 0), never an independent 1.0 read.
+                if not value_text and not value_num:
+                    if expected_text:
+                        payload["value_text"] = expected_text
+                        value_text = expected_text
+                    payload["value_source"] = "code"
+                    payload["value_confidence"] = 0.0
+                    prior_match = re.search(r"\d+(?:[.,]\d+)?", expected_text)
+                    payload["value_evidence"] = {
+                        "source": "code", "confidence": 0.0, "independent": False,
+                        "conflict": False, "derived_from_code": True,
+                        "value": prior_match.group(0).replace(",", ".") if prior_match else "",
+                        "unit": expected_unit,
+                    }
+                    flags.setdefault("conflict", False)
+                    flags.setdefault("independent", False)
+                    flags.setdefault("source", "code")
+                    flags.setdefault("votes", [])
+                elif value_num and not value_text:
+                    # Display the value that was actually read (not the code
+                    # prior) so a conflicting read is caught below.
+                    if expected_unit == "km/h":
+                        value_text = f"{value_num} km/h"
+                    elif expected_unit in ("t", "m"):
+                        value_text = f"{value_num.replace('.', ',')}{expected_unit}"
+                    else:
+                        value_text = value_num
+                    payload["value_text"] = value_text
+                elif not value_text and expected_text:
+                    payload["value_text"] = expected_text
+                    value_text = expected_text
+                if expected_text:
+                    if value_text and value_text.replace(" ", "").lower() != expected_text.replace(" ", "").lower():
+                        value_conflict = True
+                if expected_unit and unit and unit != expected_unit:
+                    value_conflict = True
+                if expected_unit and not unit:
+                    # Derive unit from value_text if present.
+                    if value_text.endswith(expected_unit):
+                        unit = expected_unit
+                    else:
+                        value_missing = True
+                if payload.get("value_source") == "code" and payload.get("value_confidence") == 1.0:
+                    payload["value_confidence"] = 0.0
+            else:
+                # Generic family code: its template shows one concrete number
+                # (P.127 template = 50 ...), so never show that template.
+                payload["has_template"] = False
+                payload["template_data_url"] = ""
+                if not value_text or not value_num or (expected_unit and unit != expected_unit):
+                    value_missing = True
+                else:
+                    payload["value_text"] = f"{value_num} {unit}" if expected_unit == "km/h" and "km/h" not in value_text else value_text
+                    if expected_unit in ("t", "m") and not value_text.endswith(expected_unit):
+                        payload["value_text"] = f"{value_num.replace('.', ',')}{expected_unit}"
+        else:
+            payload.setdefault("value_unit", unit)
+
+        if spec.get("requires_value"):
+            payload["value_unit"] = unit or expected_unit
+        if value_missing or value_conflict:
+            flags["missing"] = bool(flags.get("missing") or value_missing)
+            flags["conflict"] = bool(value_conflict)
+            payload["verified"] = False
+            payload["needs_review"] = True
+            reason = "value_conflict" if value_conflict else "value_missing"
+            payload["review_reason"] = reason
+            payload["has_template"] = False
+            payload["template_data_url"] = ""
+        if flags:
+            payload["value_flags"] = flags
+        existing_reason = str(payload.get("review_reason") or "")
+        if existing_reason in cls.VALUE_REVIEW_REASONS or str(payload.get("review_reason") or "") == "value_missing":
+            payload["verified"] = False
+            payload["needs_review"] = True
+            if existing_reason in ("value_missing", "value_conflict", "value_evidence_insufficient"):
+                payload["has_template"] = False
+                payload["template_data_url"] = ""
+        if payload.get("board") or payload.get("needs_review") or payload.get("background_objection_active"):
+            payload["verified"] = False
+        if spec.get("requires_value"):
+            # API/UI contract: only an independent, non-conflicting value read
+            # may be presented as confirmed.  A code-prior value is display
+            # consistency only and must never unlock voice/template guidance.
+            confirmed_text = str(payload.get("value_text") or "").strip()
+            confirmed_num = str(payload.get("value") or "").strip()
+            confirmed_evidence = payload.get("value_evidence") or {}
+            payload["value_confirmed"] = bool(
+                payload.get("verified")
+                and not payload.get("needs_review")
+                and not payload.get("board")
+                and not value_missing
+                and not value_conflict
+                and bool(confirmed_text or confirmed_num)
+                and str(payload.get("value_source") or "") not in ("", "code")
+                and confirmed_evidence.get("independent") is not False
+            )
+            # Stage 3.5: when value evidence conflicts (or is missing), the
+            # display name/action/overlay code must not assert an unconfirmed
+            # candidate number.  Keep the candidate code/value + votes in the
+            # payload for diagnostics and old API callers; expose generic
+            # display fields for titles/overlays/voice.
+            base_for_display = str(spec.get("base_code") or cls._value_base(code))
+            generic_display = {
+                "P.127": (
+                    "Giới hạn tốc độ · Chưa xác định trị số",
+                    "Speed limit · Value not determined",
+                    "Biển giới hạn tốc độ nhưng trị số chưa được xác định chắc chắn; cần kiểm tra thủ công.",
+                ),
+                "R.306": (
+                    "Tốc độ tối thiểu · Chưa xác định trị số",
+                    "Minimum speed · Value not determined",
+                    "Biển tốc độ tối thiểu nhưng trị số chưa được xác định chắc chắn; cần kiểm tra thủ công.",
+                ),
+                "P.115": (
+                    "Giới hạn tải trọng · Chưa xác định trị số",
+                    "Axle/vehicle load limit · Value not determined",
+                    "Biển giới hạn tải trọng nhưng trị số chưa được xác định chắc chắn; cần kiểm tra thủ công.",
+                ),
+                "P.116": (
+                    "Giới hạn tải trọng · Chưa xác định trị số",
+                    "Axle load limit · Value not determined",
+                    "Biển giới hạn tải trọng nhưng trị số chưa được xác định chắc chắn; cần kiểm tra thủ công.",
+                ),
+                "P.117": (
+                    "Giới hạn chiều cao · Chưa xác định trị số",
+                    "Height limit · Value not determined",
+                    "Biển giới hạn chiều cao nhưng trị số chưa được xác định chắc chắn; cần kiểm tra thủ công.",
+                ),
+                "P.118": (
+                    "Giới hạn chiều rộng · Chưa xác định trị số",
+                    "Width limit · Value not determined",
+                    "Biển giới hạn chiều ngang nhưng trị số chưa được xác định chắc chắn; cần kiểm tra thủ công.",
+                ),
+                "P.119": (
+                    "Giới hạn chiều dài · Chưa xác định trị số",
+                    "Length limit · Value not determined",
+                    "Biển giới hạn chiều dài nhưng trị số chưa được xác định chắc chắn; cần kiểm tra thủ công.",
+                ),
+            }
+            undetermined = bool(value_conflict or value_missing)
+            if undetermined and base_for_display in generic_display:
+                g_name_vi, g_name_en, g_action_vi = generic_display[base_for_display]
+                payload["name_vi"] = g_name_vi
+                payload["name_en"] = g_name_en
+                payload["action_vi"] = g_action_vi
+                payload["display_code"] = base_for_display
+                payload["display_name_vi"] = g_name_vi
+                payload["value_display_state"] = "undetermined"
+                payload["candidate_code"] = code
+                payload["candidate_value_text"] = value_text
+            else:
+                payload["display_code"] = code
+                payload["display_name_vi"] = str(payload.get("name_vi") or code)
+                payload["value_display_state"] = (
+                    "confirmed" if payload.get("value_confirmed") else "unconfirmed"
+                )
+        return payload
+
     @staticmethod
     def _value_base(code: str | None) -> str:
         code_s = str(code or "")
@@ -990,6 +1723,28 @@ class TrafficSignVisionEngine:
         if code_s.startswith("P.127-"):
             return "P.127"
         return code_s
+
+    @classmethod
+    def _gate_codes_same_family(cls, code_a: str | None, code_b: str | None) -> bool:
+        """Same QCVN family/key for the Stage 3.3 low-confidence gate.
+
+        Used only to relax the classifier support threshold from 0.55 to 0.45
+        when cls_v9 agrees with (or is a close family variant of) the YOLO
+        label, e.g. P.124c/P.124d, R.308a/R.308b, P.127-50/P.127-40.
+        """
+        a = str(code_a or "").strip()
+        b = str(code_b or "").strip()
+        if not a or not b:
+            return False
+        if a == b:
+            return True
+        if cls._value_base(a) == cls._value_base(b):
+            return True
+
+        def _stem(code: str) -> str:
+            return re.sub(r"[a-z]+$", "", code)
+
+        return _stem(a) == _stem(b)
 
     @staticmethod
     def _is_value_like(code: str | None) -> bool:
@@ -1054,7 +1809,12 @@ class TrafficSignVisionEngine:
         yc_w = bw / float(max(1, w))
         yc_h = bh / float(max(1, h))
         cat_info = SIGN_CATEGORIES[meta["category"]]
-        tpl_url = self._qcvn_template_url(str(meta.get("template_code") or meta["code"]))
+        if meta.get("unconfirmed_mapping") or meta.get("non_sign"):
+            # Never pair an unconfirmed/non-sign label with an unrelated QCVN
+            # stimulus image or verified template.
+            tpl_url = ""
+        else:
+            tpl_url = self._qcvn_template_url(str(meta.get("template_code") or meta["code"]))
         roi_thumb = (
             TrafficSignVisionEngine._letterbox_square(roi_bgr, 96)
             if roi_bgr is not None and roi_bgr.size
@@ -1063,6 +1823,7 @@ class TrafficSignVisionEngine:
         payload: dict[str, Any] = {
             "code": meta["code"],
             "class_id": int(class_id) if class_id is not None else -1,
+            "model_class_id": int(class_id) if class_id is not None else -1,
             "name_vi": meta["name_vi"],
             "name_en": meta["name_en"],
             "category": meta["category"],
@@ -1099,6 +1860,12 @@ class TrafficSignVisionEngine:
             payload["needs_review"] = True
             if payload.get("review_reason") != "small_sign_rescue":
                 payload["review_reason"] = "Vùng biển quá nhỏ để xác nhận tự động."
+        # Hard invariant across API/overlay/voice: board, review-only or active
+        # background-objection detections are never marked verified.
+        payload.setdefault("value_unit", TrafficSignVisionEngine._value_unit_for_code(payload.get("code")))
+        payload = TrafficSignVisionEngine._finalize_detection_payload(payload)
+        if payload.get("board") or payload.get("needs_review") or payload.get("background_objection_active"):
+            payload["verified"] = False
         return payload
 
     def _analyze_crop(
@@ -1120,8 +1887,24 @@ class TrafficSignVisionEngine:
         source_min_side: int = 0,
         debug: dict[str, Any] | None = None,
         inner_crop: np.ndarray | None = None,
+        raw_classifier_crop: np.ndarray | None = None,
+        raw_classifier_box: list[int] | None = None,
+        proposal_source: str = "",
+        proposal_has_base_match: bool = False,
+        concordant_review_gate: bool = False,
+        green_guide_require_cls: bool = False,
+        edge_clipped_review_gate: bool = False,
+        low_conf_cls_gate: bool = False,
+        circle_aspect_guard: bool = False,
     ) -> dict[str, Any] | None:
         """Classifies a high-resolution crop and runs the QCVN verifier stack."""
+        resolved_proposal_source = str(
+            proposal_source
+            or ((debug or {}).get("tag") if isinstance(debug, dict) else "")
+            or ""
+        ).strip()
+        if not resolved_proposal_source:
+            resolved_proposal_source = "fallback" if fallback else ("base" if yolo_code else "")
         if debug is not None:
             debug.update({
                 "crop_shape": list(crop.shape[:2]) if crop is not None else [],
@@ -1129,20 +1912,43 @@ class TrafficSignVisionEngine:
                 "yolo_conf": round(float(yolo_conf), 4),
                 "yolo_label": yolo_label,
                 "fallback": bool(fallback),
+                "proposal_source": resolved_proposal_source,
+                "proposal_has_base_match": bool(proposal_has_base_match),
                 "trace": [],
             })
+            if raw_classifier_crop is not None and raw_classifier_crop.size:
+                existing_padding = debug.get("raw_classifier_padding")
+                if not isinstance(existing_padding, dict) or not existing_padding.get("mode"):
+                    # Generic fallback (callers normally set the detailed mode
+                    # before invoking _analyze_crop).
+                    debug["raw_classifier_padding"] = {
+                        "mode": "relative_12pct_min1",
+                        "raw_classifier_crop_mode": debug.get("raw_classifier_crop_mode"),
+                        "crop_shape": list(raw_classifier_crop.shape[:2]),
+                        "box": list(raw_classifier_box) if raw_classifier_box else None,
+                    }
+                else:
+                    existing_padding.setdefault("crop_shape", list(raw_classifier_crop.shape[:2]))
+                    if raw_classifier_box and not existing_padding.get("box"):
+                        existing_padding["box"] = list(raw_classifier_box)
             if crop is not None and crop.size and self._debug_images:
                 debug["crop_data_url"] = encode_jpeg_data_url(crop, 84)
+
+        def trace_event(event: str, **fields: Any) -> None:
+            if debug is not None:
+                debug.setdefault("trace", []).append({"event": event, **fields})
 
         def reject(reason: str):
             if debug is not None:
                 debug["status"] = "rejected"
                 debug["reject_reason"] = reason
+                debug["decision_chain"] = list(debug.get("trace") or [])
                 debug["reject_context"] = {
                     "yolo_code": debug.get("yolo_code"),
                     "yolo_conf": debug.get("yolo_conf"),
                     "cls_best": debug.get("cls_best"),
                     "classifier_diag": debug.get("classifier_diag"),
+                    "classifier_objection": debug.get("classifier_objection"),
                     "matcher": debug.get("matcher"),
                     "face": debug.get("face"),
                     "pre_gate_code": debug.get("pre_gate_code"),
@@ -1152,24 +1958,44 @@ class TrafficSignVisionEngine:
                     "color_gate": debug.get("color_gate"),
                     "stop_probe": debug.get("stop_probe"),
                     "stop_fallback_check": debug.get("stop_fallback_check"),
+                    "stop_bg_check": debug.get("stop_bg_check"),
                     "raw_top": ((debug.get("raw_cls") or {}).get("top") or [])[:5],
                     "seg_top": ((debug.get("seg_cls") or {}).get("top") or [])[:5],
+                    "decision_chain": list(debug.get("trace") or []),
+                    "code_scores": debug.get("code_scores"),
+                    "proposal_source": debug.get("proposal_source"),
+                    "proposal_has_base_match": debug.get("proposal_has_base_match"),
+                    "branch_reason": debug.get("branch_reason"),
+                    "safe_override_reason": debug.get("safe_override_reason"),
+                    "verifier_probes": list(debug.get("verifier_probes") or []),
+                    "multiscale_conflict": debug.get("multiscale_conflict"),
                 }
             return None
 
         if crop is None or crop.size == 0 or min(crop.shape[:2]) < 16:
             return reject("crop_too_small")
 
-        raw_cls = self._classify_257(crop)
-        raw_ran = True
-        raw_missing_reason = (
-            "no_result" if raw_cls is None and self.cls_model is not None
-            else ("classifier_model_missing" if raw_cls is None else "")
+        raw_input = (
+            raw_classifier_crop
+            if raw_classifier_crop is not None and raw_classifier_crop.size
+            else crop
         )
+        if debug is not None:
+            debug["raw_classifier_input"] = {
+                "mode": debug.get("raw_classifier_crop_mode"),
+                "box": list(debug.get("raw_classifier_crop_box") or []),
+                "shape_hw": list(raw_input.shape[:2]),
+                "sha256": hashlib.sha256(np.ascontiguousarray(raw_input).tobytes()).hexdigest(),
+                "context_crop_shape_hw": list(crop.shape[:2]) if crop is not None else [],
+                "exact_roi_box": list(debug.get("source_roi_box") or []),
+            }
+        raw_cls = None
+        raw_ran = True
         seg_cls = None
         norm = None
         seg_ran = False
         seg_missing_reason = "fast_mode" if fast_mode else "segmentation_unavailable"
+        seg_image: np.ndarray | None = None
         if not fast_mode:
             # The warped/segmented branch costs an extra classifier pass.  The
             # live-stream path uses the raw crop plus QCVN verifiers only.
@@ -1178,7 +2004,7 @@ class TrafficSignVisionEngine:
                 if norm.get("found") and norm.get("usable", True) and norm.get("image") is not None:
                     seg_ran = True
                     seg_missing_reason = "no_result"
-                    seg_cls = self._classify_257(norm["image"])
+                    seg_image = norm["image"]
                 else:
                     seg_missing_reason = (
                         "segmentation_not_found" if not norm.get("found")
@@ -1186,7 +2012,26 @@ class TrafficSignVisionEngine:
                     )
             except Exception:
                 seg_cls = None
+                seg_image = None
                 seg_missing_reason = "segmentation_error"
+        if seg_image is not None:
+            if "_classify_257" in self.__dict__:
+                # Preserve monkeypatched/unit-test classifier stubs.
+                raw_cls = self._classify_257(raw_input)
+                seg_cls = self._classify_257(seg_image)
+            else:
+                # Batch raw + segmented classifier inputs in one GPU/CPU call:
+                # same models/head, substantially less per-call predictor overhead.
+                cls_pair = self._classify_257_many([raw_input, seg_image])
+                raw_cls = cls_pair[0] if cls_pair else None
+                seg_cls = cls_pair[1] if len(cls_pair) > 1 else None
+        else:
+            raw_cls = self._classify_257(raw_input)
+            seg_cls = None
+        raw_missing_reason = (
+            "no_result" if raw_cls is None and self.cls_model is not None
+            else ("classifier_model_missing" if raw_cls is None else "")
+        )
         if debug is not None:
             debug["node"] = norm.get("method") if norm else None
             debug["norm"] = {
@@ -1251,19 +2096,86 @@ class TrafficSignVisionEngine:
         cls_score = float(cls_best["score"]) if cls_best else 0.0
         cls_margin = float(cls_best["margin"]) if cls_best else 0.0
         dropped_background = False
+        background_objection: dict[str, Any] | None = None
 
         # Classifier tầng 2 có lớp `background`: box fallback hoặc box YOLO
         # conf thấp mà top-1 là background thì loại ngay, không đoán bừa.
         if cls_best is not None and str(cls_best.get("code")).strip().lower() == "background":
+            objection = {
+                "code": "background",
+                "score": round(float(cls_best.get("score", 0.0)), 4),
+                "margin": round(float(cls_best.get("margin", 0.0)), 4),
+                "branch": branch,
+                "raw_code": str((raw_cls or {}).get("code") or ""),
+                "raw_score": round(float((raw_cls or {}).get("score", 0.0)), 4),
+                "seg_code": str((seg_cls or {}).get("code") or ""),
+                "seg_score": round(float((seg_cls or {}).get("score", 0.0)), 4),
+                "top": {
+                    str(item.get("code")): round(float(item.get("score", 0.0)), 4)
+                    for item in (cls_best.get("top") or [])[:5]
+                },
+                "resolved_by": "",
+            }
             if fallback or yolo_code is None or yolo_conf < 0.60:
                 if debug is not None:
+                    debug["classifier_objection"] = objection
                     debug["classifier_diag"] = _build_classifier_debug_diag(
                         raw_cls, seg_cls, cls_best, cls_score, cls_margin, branch, branch_reason,
                         raw_ran=raw_ran, raw_missing_reason=raw_missing_reason,
                         seg_ran=seg_ran, seg_missing_reason=seg_missing_reason,
                         dropped_background=True, background_reject=True,
                     )
+                if (
+                    low_conf_cls_gate
+                    and not fallback
+                    and yolo_code is not None
+                    and float(yolo_conf) < 0.40
+                ):
+                    # Stage 3.3 gate: a low-confidence YOLO proposal whose
+                    # top-1 cls_v9 class is background is rejected through the
+                    # gate with a uniform reject_reason.
+                    gate_diag = {
+                        "applied": True,
+                        "yolo_code": str(yolo_code),
+                        "yolo_conf": round(float(yolo_conf), 4),
+                        "cls_code": "background",
+                        "cls_score": round(float(cls_score), 4),
+                        "cls_margin": round(float(cls_margin), 4),
+                        "classifier_background": True,
+                        "background_objection_active": True,
+                        "cond_cls_support": False,
+                        "cond_structural": False,
+                        "confirmed": False,
+                        "confirm_path": "",
+                        "strong_consensus": False,
+                        "reject_reason": "low_conf_yolo_unconfirmed",
+                    }
+                    trace_event(
+                        "low_conf_yolo_rejected",
+                        yolo_code=str(yolo_code),
+                        yolo_conf=round(float(yolo_conf), 4),
+                        cls_code="background",
+                        cls_score=round(float(cls_score), 4),
+                        cls_margin=round(float(cls_margin), 4),
+                        reason="classifier_background",
+                        reject_reason="low_conf_yolo_unconfirmed",
+                    )
+                    if debug is not None:
+                        debug["low_conf_cls_gate"] = gate_diag
+                    return reject("low_conf_yolo_unconfirmed")
                 return reject("classifier_background")
+            # Keep the classifier's background objection through the rest of
+            # the decision chain; never silently turn it into a clean YOLO box.
+            background_objection = objection
+            if debug is not None:
+                debug["classifier_objection"] = dict(background_objection)
+            trace_event(
+                "classifier_background_dropped",
+                to=yolo_code,
+                score=objection["score"],
+                margin=objection["margin"],
+                yolo_conf=round(float(yolo_conf), 4),
+            )
             cls_best = None
             cls_score = 0.0
             cls_margin = 0.0
@@ -1275,11 +2187,54 @@ class TrafficSignVisionEngine:
                 seg_ran=seg_ran, seg_missing_reason=seg_missing_reason,
                 dropped_background=dropped_background,
             )
+        if debug is not None:
+            top_source = cls_best or raw_cls or seg_cls or {}
+            debug["code_scores"] = {
+                "yolo": {"code": yolo_code, "score": round(float(yolo_conf), 4)},
+                "classifier": {
+                    "code": str((cls_best or {}).get("code") or (background_objection or {}).get("code") or ""),
+                    "score": round(
+                        float(cls_score if cls_best is not None else (background_objection or {}).get("score", 0.0)), 4
+                    ),
+                    "margin": round(
+                        float(cls_margin if cls_best is not None else (background_objection or {}).get("margin", 0.0)), 4
+                    ),
+                    "top": {
+                        str(item.get("code")): round(float(item.get("score", 0.0)), 4)
+                        for item in (top_source.get("top") or [])[:5]
+                    },
+                },
+            }
 
         code = yolo_code
         bits: list[str] = []
+        value_conflict_flag = False
+        value_missing_flag = False
+        symbol_conflict_unresolved = False
         verifier_score = 0.0
+        verifier_probes: list[dict[str, Any]] = []
+
+        def record_verifier_probe(name: str, probe: dict[str, Any] | None) -> None:
+            if not isinstance(probe, dict) or not probe.get("code"):
+                return
+            margin_val = probe.get("margin")
+            item = {
+                "verifier": name,
+                "code": str(probe.get("code")),
+                "score": round(float(probe.get("score", 0.0) or 0.0), 4),
+                "margin": round(float(margin_val), 4) if margin_val is not None else None,
+            }
+            verifier_probes.append(item)
+            if debug is not None:
+                debug.setdefault("verifier_probes", []).append(dict(item))
+
         yolo_meta = resolve_yolo_label(yolo_code) if yolo_code else None
+        safe_height_override = False
+        safe_override_used = False
+        safe_override_reason = ""
+        pre_matcher_res = None
+        pre_matcher_ready = False
+        cached_face_crop = None
 
         if cls_best is not None and code is not None:
             override = False
@@ -1324,6 +2279,7 @@ class TrafficSignVisionEngine:
                         warning_probe = self.warning_verifier.verify(crop)
                     except Exception:
                         warning_probe = None
+                record_verifier_probe("warning_verifier", warning_probe)
                 warning_confirmed = bool(
                     warning_probe is not None
                     and warning_probe.get("code") == cls_best["code"]
@@ -1408,9 +2364,238 @@ class TrafficSignVisionEngine:
                 override = True
             if r306_override:
                 override = True
+
+            # Safe QCVN257 overrides (also active in yolo_only, which is the
+            # production upload mode).  Two narrow branches:
+            #   A) candidate class absent from the 82-class detector vocabulary
+            #   B) high-confidence internal prohibitory correction
+            cls_code_s = str(cls_best.get("code") or "").strip()
+            cls_meta = resolve_yolo_label(cls_code_s) if cls_code_s else None
+            crop_side = int(source_min_side) if source_min_side and source_min_side > 0 else int(min(crop.shape[:2]))
+            yolo_code_s = str(yolo_code or "")
+            detector_codes = self._detector_codes()
+            symbol_guard = {
+                "P.136", "P.138", "P.139",
+                "P.123a", "P.123b",
+                "P.124a", "P.124b", "P.124c", "P.124d", "P.124e", "P.124f",
+            }
+            def _is_symbol_guard(value: str) -> bool:
+                return value in symbol_guard or value.startswith(("P.123", "P.124"))
+
+            def _cls_face_color_ok(target_code: str, target_meta: dict[str, Any]) -> bool:
+                nonlocal cached_face_crop
+                if not target_code or target_meta is None:
+                    return False
+                try:
+                    if self._color_is_hopeless(crop, target_meta):
+                        return False
+                except Exception:
+                    return False
+                try:
+                    if cached_face_crop is None:
+                        cached_face_crop = inspect_face(crop)
+                    probe = cached_face_crop
+                except Exception:
+                    probe = None
+                if probe is not None:
+                    if probe.symbol and probe.symbol != target_code:
+                        return False
+                    target_category = str(target_meta.get("category") or "")
+                    if probe.shape in ("warning", "inverted_triangle") and target_category != "warning":
+                        return False
+                    if probe.shape in ("blue_disc", "blue_panel") and target_category not in ("mandatory", "guide", "information"):
+                        # blue geometry does not fit a red prohibitory/warning target
+                        if target_category in ("prohibitory", "warning"):
+                            return False
+                return True
+
+            safe_override_reason = ""
+            cls_base = self._value_base(cls_code_s) if cls_code_s else ""
+            yolo_cat = str((yolo_meta or {}).get("category") or "")
+            cls_cat = str(cls_meta.get("category") or "") if cls_meta else ""
+            if (
+                cls_code_s
+                and cls_code_s.lower() != "background"
+                and cls_meta is not None
+                and cls_code_s != code
+                and cls_code_s not in detector_codes
+                and crop_side >= 28
+                and cls_score >= 0.85
+                and cls_margin >= 0.30
+                and not yolo_is_warning
+                and not bool((yolo_meta or {}).get("unconfirmed_mapping"))
+                and not str(code).startswith("CLS-")
+                and yolo_cat == "prohibitory"
+                and cls_cat == "prohibitory"
+                and not _is_symbol_guard(str(code))
+                and not _is_symbol_guard(cls_code_s)
+            ):
+                height_target = cls_base in ("P.115", "P.116", "P.117", "P.118", "P.119")
+                speed_conflict = bool(
+                    yolo_code_s.startswith("P.127-") and yolo_conf >= 0.60
+                )
+                allowed_a = False
+                if height_target:
+                    try:
+                        ref_probe = refine_number_sign(crop, cls_base)
+                    except Exception:
+                        ref_probe = None
+                    ref_code_probe = str((ref_probe or {}).get("code") or "")
+                    height_confirmed = bool(
+                        ref_code_probe == cls_base
+                        or (cls_base == "P.116" and ref_code_probe == "P.115")
+                    )
+                    # Cùng họ chiều cao/tải trọng luôn cần cấu trúc 't'/tam giác
+                    # xác nhận để không lật P.117 ↔ P.115.
+                    allowed_a = height_confirmed
+                elif speed_conflict:
+                    allowed_a = False
+                else:
+                    allowed_a = True
+                if allowed_a and _cls_face_color_ok(cls_code_s, cls_meta):
+                    override = True
+                    safe_override_reason = "cls257_safe_a"
+
+            if (
+                not safe_override_reason
+                and cls_code_s
+                and cls_code_s.lower() != "background"
+                and cls_meta is not None
+                and cls_code_s != code
+                and yolo_meta is not None
+                and str(yolo_meta.get("category") or "") == "prohibitory"
+                and str(cls_meta.get("category") or "") == "prohibitory"
+                and not yolo_is_warning
+                and not _is_symbol_guard(str(code))
+                and not _is_symbol_guard(cls_code_s)
+                and not cls_code_s.startswith("P.127-")
+                and not (yolo_code_s.startswith("P.127-") and yolo_conf >= 0.60)
+                and crop_side >= 32
+            ):
+                high_conf = bool(cls_score >= 0.98 and cls_margin >= 0.80)
+                mid_conf = bool(cls_score >= 0.92 and cls_margin >= 0.50)
+                height_target_b = cls_base in ("P.115", "P.116", "P.117", "P.118", "P.119")
+                height_confirmed_b = True
+                if height_target_b:
+                    try:
+                        ref_probe_b = refine_number_sign(crop, cls_base)
+                    except Exception:
+                        ref_probe_b = None
+                    ref_code_b = str((ref_probe_b or {}).get("code") or "")
+                    height_confirmed_b = bool(
+                        ref_code_b == cls_base
+                        or (cls_base == "P.116" and ref_code_b == "P.115")
+                    )
+                matcher_confirms = False
+                if mid_conf and not high_conf:
+                    if not pre_matcher_ready:
+                        pre_matcher_ready = True
+                        try:
+                            pre_matcher_res = self.prohibitory_matcher.match(crop)
+                        except Exception:
+                            pre_matcher_res = None
+                    mr = pre_matcher_res or {}
+                    matcher_confirms = bool(
+                        str(mr.get("best_code") or "") == cls_code_s
+                        and float(mr.get("best_score", 0.0) or 0.0) >= 0.56
+                        and float(mr.get("margin", 0.0) or 0.0) >= 0.015
+                    )
+                icon_target_guard = {"P.104", "P.110a", "P.111a", "P.112"}
+                icon_confirms = True
+                if cls_code_s in icon_target_guard or str(code) in icon_target_guard:
+                    icon_confirms = False
+                    try:
+                        icon_probe = self.icon_verifier.verify(crop)
+                    except Exception:
+                        icon_probe = None
+                    if (
+                        icon_probe
+                        and str(icon_probe.get("code") or "") == cls_code_s
+                        and float(icon_probe.get("score", 0.0) or 0.0) >= 0.35
+                        and float(icon_probe.get("margin", 0.0) or 0.0) >= 0.06
+                    ):
+                        icon_confirms = True
+                if (
+                    (high_conf or mid_conf)
+                    and (high_conf or matcher_confirms)
+                    and icon_confirms
+                    and height_confirmed_b
+                ):
+                    if _cls_face_color_ok(cls_code_s, cls_meta):
+                        override = True
+                        safe_override_reason = "cls257_safe_b"
+
             if override and cls_best["code"] != code:
+                cls_target_code = str(cls_best["code"])
+                # Fix 08: a generic family prediction must never erase a
+                # specific value prediction from YOLO (P.127-50 -> P.127).
+                if cls_target_code in self.VALUE_REQUIRED_FAMILIES and self._is_value_specific(code):
+                    blocked = {
+                        "from": str(code),
+                        "to": str(code),
+                        "candidate": cls_target_code,
+                        "score": round(float(cls_score), 4),
+                        "margin": round(float(cls_margin), 4),
+                        "reason": "generic_family_cannot_erase_specific",
+                        "safe_reason": safe_override_reason,
+                    }
+                    trace_event("cls257_override_blocked", **blocked)
+                    if debug is not None:
+                        debug["cls257_override_blocked"] = dict(blocked)
+                    override = False
+                    safe_override_reason = ""
+                # Fix 08: P.130 (X) vs P.131a (single slash) when YOLO and
+                # QCVN257 both strong but opposite require face geometry.
+                if {str(code), cls_target_code} == {"P.130", "P.131a"}:
+                    p130_code, p130_score = distinguish_p130_p131a_evidence(crop)
+                    probe_event = {
+                        "yolo_code": str(code),
+                        "cls_code": cls_target_code,
+                        "probe_code": p130_code,
+                        "probe_score": round(float(p130_score), 4),
+                        "yolo_conf": round(float(yolo_conf), 4),
+                        "cls_score": round(float(cls_score), 4),
+                        "cls_margin": round(float(cls_margin), 4),
+                    }
+                    if debug is not None:
+                        debug["symbol_probe_p130_p131a"] = dict(probe_event)
+                    if p130_code == cls_target_code and float(p130_score) >= 0.55:
+                        trace_event("symbol_conflict_resolved_by_geometry", **probe_event)
+                    elif p130_code == str(code) and float(p130_score) >= 0.55:
+                        override = False
+                        safe_override_reason = ""
+                        trace_event(
+                            "symbol_conflict_blocked",
+                            **{**probe_event, "reason": "symbol_geometry_confirms_yolo"},
+                        )
+                    else:
+                        override = False
+                        safe_override_reason = ""
+                        symbol_conflict_unresolved = True
+                        trace_event(
+                            "symbol_conflict_unresolved",
+                            **{**probe_event, "reason": "insufficient_symbol_evidence"},
+                        )
+            if override and cls_best["code"] != code:
+                old_code = str(code)
                 code = cls_best["code"]
                 bits.append("cls257")
+                trace_event(
+                    "cls257_override",
+                    **{
+                        "from": old_code,
+                        "to": code,
+                        "score": round(float(cls_score), 4),
+                        "margin": round(float(cls_margin), 4),
+                        "safe_reason": safe_override_reason,
+                    },
+                )
+                if safe_override_reason:
+                    safe_override_used = True
+                    if not self._is_value_like(old_code) and str(code) in (
+                        "P.115", "P.116", "P.117", "P.118", "P.119",
+                    ):
+                        safe_height_override = True
         elif cls_best is not None and code is None:
             if cls_score >= 0.30 and cls_margin >= 0.03:
                 code = cls_best["code"]
@@ -1433,6 +2618,7 @@ class TrafficSignVisionEngine:
             yolo_value_family = bool(
                 yolo_code is None
                 or yolo_conf < 0.55
+                or safe_override_used
                 or (yolo_base and target_base == yolo_base)
             )
             crop_side = int(source_min_side) if source_min_side > 0 else int(min(crop.shape[:2]))
@@ -1476,6 +2662,28 @@ class TrafficSignVisionEngine:
         # mà classifier đã học (nếu top-5 có lớp con đúng họ thì dùng lớp đó).
         refiner_side = source_min_side if source_min_side > 0 else int(min(crop.shape[:2]))
         refiner_ok = bool(refiner_min_side <= 0 or refiner_side >= refiner_min_side)
+
+        uncertain_speed_cls = False
+        if value_from_classifier and cls_value is not None:
+            base_code = str(cls_value.get("base_code") or "")
+            if base_code == "P.127":
+                raw_code_s = str((raw_cls or {}).get("code") or "")
+                seg_code_s = str((seg_cls or {}).get("code") or "")
+
+                def _cls_family(value: str) -> str:
+                    if not value:
+                        return ""
+                    meta_v = VALUE_CLASSES.get(value)
+                    return str((meta_v or {}).get("base_code") or self._value_base(value))
+
+                raw_family = _cls_family(raw_code_s)
+                seg_family = _cls_family(seg_code_s)
+                family_disagree = bool(
+                    (raw_code_s and raw_family != "P.127")
+                    or (seg_code_s and seg_family != "P.127")
+                    or (raw_code_s and seg_code_s and raw_family != seg_family)
+                )
+                uncertain_speed_cls = bool(cls_score < 0.85 or family_disagree)
 
         if value_from_classifier and cls_value is not None and refiner_ok:
             base_code = str(cls_value.get("base_code") or "")
@@ -1545,6 +2753,7 @@ class TrafficSignVisionEngine:
                             railway = None
                         if railway is not None:
                             break
+                record_verifier_probe("warning_verifier", railway)
                 if (
                     railway is not None
                     and railway["code"] in ("W.210", "W.211a", "W.211b")
@@ -1555,19 +2764,23 @@ class TrafficSignVisionEngine:
                     verifier_score = float(railway["score"])
 
         # All-prohibitory template matcher (P.110a/P.111a/P.112/P.115/P.117/P.118 …)
-        matcher_res = None
+        matcher_res = pre_matcher_res
         skip_fast_matcher = bool(
             fast_mode
             and yolo_meta is not None
             and yolo_meta.get("category") != "prohibitory"
         )
-        if not value_from_classifier and not skip_fast_matcher:
+        if (
+            not value_from_classifier
+            and not skip_fast_matcher
+            and not pre_matcher_ready
+        ):
             try:
                 matcher_res = self.prohibitory_matcher.match(crop)
             except Exception:
                 matcher_res = None
         if debug is not None:
-            debug["matcher"] = (
+            matcher_debug = (
                 {
                     "code": matcher_res.get("best_code"),
                     "score": round(float(matcher_res.get("best_score", 0.0)), 4),
@@ -1584,20 +2797,100 @@ class TrafficSignVisionEngine:
                 if matcher_res is not None
                 else None
             )
+            debug["matcher"] = matcher_debug
+            if matcher_debug is not None:
+                debug.setdefault("code_scores", {})["matcher"] = dict(matcher_debug)
         if matcher_res is not None and matcher_res["best_score"] >= 0.56 and matcher_res["margin"] >= 0.015:
             current_meta = resolve_yolo_label(code) if code else None
             if code is None or (current_meta is not None and current_meta["category"] == "prohibitory"):
                 baseline = float(matcher_res.get("scores", {}).get(code or "", 0.0))
                 if code is None or matcher_res["best_score"] >= baseline + 0.06:
                     if matcher_res["best_code"] != code:
-                        code = matcher_res["best_code"]
-                        bits.append("matcher")
+                        strong_yolo_cls_consensus = bool(
+                            yolo_code is not None
+                            and cls_best is not None
+                            and str(yolo_code) == str(cls_best.get("code") or "")
+                            and str(yolo_code) == str(code or "")
+                            and float(yolo_conf) >= 0.65
+                            and float(cls_score) >= 0.75
+                            and float(cls_margin) >= 0.20
+                            # Out-of-vocabulary QCVN codes (P.112/P.110a/...)
+                            # still need the template matcher to resolve them.
+                            and str(matcher_res["best_code"]) in self._detector_codes()
+                        )
+                        unconfirmed_yolo_mapping = bool(
+                            code is not None
+                            and yolo_code is not None
+                            and str(code) == str(yolo_code)
+                            and current_meta is not None
+                            and current_meta.get("unconfirmed_mapping")
+                        )
+                        matcher_target = str(matcher_res["best_code"])
+                        generic_erases_specific = bool(
+                            matcher_target in self.VALUE_REQUIRED_FAMILIES
+                            and self._is_value_specific(code)
+                        )
+                        if strong_yolo_cls_consensus or unconfirmed_yolo_mapping or generic_erases_specific:
+                            # A 2-D template match must not overwrite a
+                            # confident YOLO/classifier consensus, nor force an
+                            # unconfirmed detector mapping (CLS-31/CLS-37/CLS-11)
+                            # into a concrete QCVN code/template. Matcher rescue
+                            # on genuine YOLO-vs-classifier disagreement stays
+                            # available for confirmed codes. A generic family
+                            # matcher result (e.g. P.127) also never erases a
+                            # concrete value code (e.g. YOLO P.127-50).
+                            blocked_reason = (
+                                "generic_family_cannot_erase_specific"
+                                if generic_erases_specific
+                                else (
+                                    "yolo_classifier_consensus"
+                                    if strong_yolo_cls_consensus
+                                    else "unconfirmed_yolo_mapping"
+                                )
+                            )
+                            blocked_event = {
+                                "from": str(code),
+                                "to": str(code),
+                                "candidate": matcher_target,
+                                "score": round(float(matcher_res["best_score"]), 4),
+                                "margin": round(float(matcher_res["margin"]), 4),
+                                "baseline": round(float(baseline), 4),
+                                "reason": blocked_reason,
+                                "value_candidate_kept": str(code) if generic_erases_specific else "",
+                            }
+                            if debug is not None:
+                                debug["matcher_blocked"] = blocked_event
+                            trace_event("matcher_blocked", **blocked_event)
+                            if generic_erases_specific:
+                                trace_event(
+                                    "value_candidate_preserved",
+                                    code=str(code),
+                                    candidate=matcher_target,
+                                    why=blocked_reason,
+                                )
+                        else:
+                            old_code = str(code) if code else None
+                            code = matcher_res["best_code"]
+                            bits.append("matcher")
+                            trace_event(
+                                "matcher",
+                                **{
+                                    "from": old_code,
+                                    "to": code,
+                                    "candidate": matcher_res["best_code"],
+                                    "score": round(float(matcher_res["best_score"]), 4),
+                                    "margin": round(float(matcher_res["margin"]), 4),
+                                    "baseline": round(float(baseline), 4),
+                                    "scores_top": (matcher_debug or {}).get("scores") if debug is not None else None,
+                                },
+                            )
 
         if code is None:
             try:
                 pv = self.prohibitory_verifier.verify(crop)
             except Exception:
                 pv = None
+            record_verifier_probe("prohibitory_verifier", pv)
             if pv:
                 code = pv["code"]
                 bits.append("prohibitory_verifier")
@@ -1609,15 +2902,61 @@ class TrafficSignVisionEngine:
         geometry_confirmed = None
         if value_from_classifier and cls_value is not None:
             raw_value = str(cls_value.get("value_text") or "")
+            cls_unit = self._value_unit_for_code(code)
+            cls_num = raw_value.split()[0].replace(",", ".").rstrip("tm") if raw_value else ""
             number_value = {
                 "text": raw_value,
-                "value": raw_value.split()[0].replace(",", ".").rstrip("tm") if raw_value else "",
+                "value": cls_num,
                 "code": code,
-                "suffix": "",
+                "suffix": cls_unit if cls_unit in ("t", "m") else "",
+                "unit": cls_unit,
                 "source": "classifier_value",
+                "confidence": round(float(cls_score), 3),
+                "independent": bool(cls_score >= 0.55),
+                "conflict": False,
+                "votes": [
+                    {
+                        "source": "classifier_value",
+                        "value": cls_num,
+                        "suffix": cls_unit if cls_unit in ("t", "m") else "",
+                        "confidence": round(float(cls_score), 3),
+                        "usable": bool(cls_score >= 0.55),
+                        "accepted": True,
+                        "reason": "classifier_specific_value_class",
+                        "raw_text": raw_value,
+                    }
+                ],
+                "rejection_reasons": [],
             }
             geometry_confirmed = code
-        elif code and refiner_ok and (
+            if uncertain_speed_cls:
+                geometry_confirmed = None
+                ref = None
+                try:
+                    ref = refine_number_sign(crop, code)
+                except Exception:
+                    ref = None
+                ref_code = str((ref or {}).get("code") or "")
+                if ref_code in ("P.115", "P.117", "P.118"):
+                    best_sub = None
+                    for item in (cls_best.get("top") or []):
+                        candidate = VALUE_CLASSES.get(str(item.get("code")))
+                        if candidate and candidate.get("base_code") == ref_code:
+                            best_sub = str(item["code"])
+                            break
+                    if best_sub:
+                        code = best_sub
+                        cls_value = VALUE_CLASSES[best_sub]
+                        number_value["code"] = code
+                        number_value["text"] = str(cls_value.get("value_text") or number_value.get("text"))
+                        number_value["unit"] = self._value_unit_for_code(code)
+                    else:
+                        code = ref_code
+                        cls_value = None
+                        value_from_classifier = False
+                        number_value = None
+                        bits.append("number_refiner")
+        elif code and (refiner_ok or safe_height_override) and (
             code.startswith("P.127-")
             or code in HEIGHT_CODES
             or code.startswith("R.306")
@@ -1629,15 +2968,330 @@ class TrafficSignVisionEngine:
                 number_ref = None
             if number_ref and number_ref.get("code"):
                 proposed_ref = str(number_ref["code"])
+                height_rescue = bool(
+                    str(code).startswith("P.127-")
+                    and proposed_ref in ("P.115", "P.116", "P.117", "P.118")
+                )
                 if (
                     proposed_ref != code or number_ref.get("confirmed")
-                ) and self._value_change_keeps_family(code, proposed_ref):
+                ) and (self._value_change_keeps_family(code, proposed_ref) or height_rescue):
                     code = proposed_ref
                     bits.append("number_refiner")
                 if number_ref.get("confirmed") and code == proposed_ref:
                     geometry_confirmed = proposed_ref
 
-        if not value_from_classifier and code and (
+        # Stage 3.4 real-bug fix: independent OCR/digit audit for confident
+        # neural speed labels (P.127-*) on clear crops.  Two cheap/conservative
+        # layers: digit_template first (no OCR), then RapidOCR only when the
+        # digit reader disagrees or cannot read a large clear sign.  Conflicts
+        # demote the neural label to review-only (value_conflict); no blind code
+        # flip.  Clear signs whose digit reader agrees stay on the 0-OCR path.
+        speed_audit: dict[str, Any] = {}
+        speed_audit_source_side = (
+            int(source_min_side) if source_min_side and source_min_side > 0
+            else int(min(crop.shape[:2]))
+        )
+        if (
+            value_from_classifier
+            and isinstance(number_value, dict)
+            and code is not None
+            and str(code).startswith("P.127-")
+            and not uncertain_speed_cls
+            and not fast_mode
+            and speed_audit_source_side >= 36
+        ):
+            speed_audit_code_val = str(code).split("-", 1)[1].strip()
+
+            def _audit_pick_vote(
+                value_result: dict[str, Any] | None,
+                allowed_sources: tuple[str, ...],
+            ) -> dict[str, Any] | None:
+                if not isinstance(value_result, dict):
+                    return None
+                candidates = [
+                    v for v in (value_result.get("votes") or [])
+                    if str(v.get("source") or "") in allowed_sources
+                ]
+                if not candidates:
+                    return None
+                return max(
+                    candidates,
+                    key=lambda v: float(v.get("confidence") or 0.0),
+                )
+
+            audit_no_ocr = None
+            try:
+                audit_no_ocr = read_sign_value(crop, code, use_ocr=False)
+            except Exception:
+                audit_no_ocr = None
+            digit_vote = _audit_pick_vote(audit_no_ocr, ("digit_template",))
+            digit_raw_val = str((digit_vote or {}).get("value") or "").strip()
+            digit_audit_conf = float((digit_vote or {}).get("confidence") or 0.0)
+            digit_audit_usable = bool((digit_vote or {}).get("usable"))
+
+            def _canonical_speed_digit(raw: str) -> tuple[str, bool]:
+                s = str(raw or "").strip().replace(",", ".")
+                if not s:
+                    return "", False
+                if s.isdigit():
+                    return (s, False) if int(s) in SPEED_LIMIT_VALUES else ("", False)
+                # The digit-template reader can insert a spurious decimal comma
+                # when two digits are split by a small artifact ("6.0" for
+                # "60").  For an integer P.127 speed sign, normalise only when
+                # the separator-stripped string is a valid speed value; this is
+                # used solely as contradictory evidence, never to flip a code.
+                if all(ch.isdigit() or ch == "." for ch in s):
+                    stripped = s.replace(".", "")
+                    if stripped.isdigit() and int(stripped) in SPEED_LIMIT_VALUES:
+                        return stripped, stripped != s
+                return "", False
+
+            digit_canonical, digit_normalized = _canonical_speed_digit(digit_raw_val)
+            digit_audit_val = digit_canonical or digit_raw_val
+            digit_evidence_valid = bool(
+                digit_canonical
+                and digit_audit_conf >= 0.55
+                and (digit_audit_usable or digit_normalized)
+            )
+            digit_raw_disagrees = bool(
+                digit_raw_val and digit_raw_val != speed_audit_code_val
+            )
+            digit_disagrees = bool(
+                digit_evidence_valid and digit_audit_val != speed_audit_code_val
+            )
+            speed_audit = {
+                "applied": True,
+                "source_min_side": int(speed_audit_source_side),
+                "code_value": speed_audit_code_val,
+                "digit_value": digit_audit_val,
+                "digit_value_raw": digit_raw_val,
+                "digit_confidence": round(digit_audit_conf, 3),
+                "digit_usable": bool(digit_audit_usable),
+                "digit_normalized_from_separator": bool(digit_normalized),
+                "digit_evidence_valid": bool(digit_evidence_valid),
+                "digit_raw_disagrees": bool(digit_raw_disagrees),
+                "digit_disagrees": bool(digit_disagrees),
+                "ocr_called": False,
+                "ocr_status": "not_called",
+                "ocr_text": "",
+                "ocr_value": "",
+                "ocr_confidence": 0.0,
+                "ocr_error": "",
+                "ocr_vote_source": "",
+                "outcome": "",
+                "conflict_trigger": "",
+            }
+            if digit_evidence_valid and digit_audit_val == speed_audit_code_val and digit_audit_conf >= 0.70:
+                speed_audit["outcome"] = "confirmed_digit"
+                trace_event(
+                    "speed_value_audit_confirmed",
+                    code=str(code),
+                    value=speed_audit_code_val,
+                    source="digit_template",
+                    confidence=round(digit_audit_conf, 3),
+                    via="digit_template_no_ocr",
+                )
+                if debug is not None:
+                    debug["speed_value_audit"] = dict(speed_audit)
+            else:
+                need_audit_ocr = bool(
+                    digit_disagrees
+                    or (
+                        (not digit_audit_val or not digit_audit_usable or not digit_evidence_valid)
+                        and (speed_audit_source_side >= 48 or digit_disagrees)
+                    )
+                )
+                audit_val = audit_no_ocr
+                if need_audit_ocr:
+                    if self._ocr_calls < self._ocr_max_calls:
+                        self._ocr_calls += 1
+                        speed_audit["ocr_called"] = True
+                        try:
+                            audit_val = read_sign_value(crop, code, use_ocr=True)
+                        except Exception as exc:
+                            speed_audit["ocr_status"] = "error"
+                            speed_audit["ocr_error"] = type(exc).__name__
+                            audit_val = audit_no_ocr
+                    else:
+                        speed_audit["ocr_status"] = "budget_exhausted"
+                ocr_vote = None
+                if isinstance(audit_val, dict):
+                    valid_ocr_votes = []
+                    for vote in (audit_val.get("votes") or []):
+                        vote_source = str(vote.get("source") or "")
+                        if vote_source not in ("ocr", "ocr+digit"):
+                            continue
+                        if not bool(vote.get("usable")):
+                            continue
+                        if str(vote.get("suffix") or "").strip():
+                            continue
+                        vote_value = str(vote.get("value") or "").strip()
+                        if not vote_value.isdigit() or int(vote_value) not in SPEED_LIMIT_VALUES:
+                            continue
+                        vote_conf = float(vote.get("confidence") or 0.0)
+                        if vote_conf < 0.60:
+                            continue
+                        valid_ocr_votes.append(vote)
+                    if valid_ocr_votes:
+                        ocr_vote = max(
+                            valid_ocr_votes,
+                            key=lambda v: float(v.get("confidence") or 0.0),
+                        )
+                    elif str(audit_val.get("source") or "") in ("ocr", "ocr+digit"):
+                        vote_value = str(audit_val.get("value") or "").strip()
+                        vote_conf = float(audit_val.get("confidence") or 0.0)
+                        if (
+                            vote_value.isdigit()
+                            and int(vote_value) in SPEED_LIMIT_VALUES
+                            and vote_conf >= 0.60
+                            and not str(audit_val.get("suffix") or "").strip()
+                        ):
+                            ocr_vote = {
+                                "source": str(audit_val.get("source") or "ocr"),
+                                "value": vote_value,
+                                "confidence": vote_conf,
+                            }
+                if speed_audit["ocr_status"] != "error":
+                    ocr_text_raw = ""
+                    if isinstance(audit_val, dict):
+                        ocr_text_raw = str(audit_val.get("ocr_text") or "").strip()
+                    speed_audit["ocr_text"] = ocr_text_raw
+                    if speed_audit["ocr_called"]:
+                        if ocr_vote is not None:
+                            audit_ocr_val = str(ocr_vote.get("value") or "").strip()
+                            audit_ocr_conf = float(ocr_vote.get("confidence") or 0.0)
+                            speed_audit["ocr_value"] = audit_ocr_val
+                            speed_audit["ocr_confidence"] = round(audit_ocr_conf, 3)
+                            speed_audit["ocr_vote_source"] = str(ocr_vote.get("source") or "ocr")
+                            speed_audit["ocr_status"] = (
+                                "confirmed" if audit_ocr_val == speed_audit_code_val else "opposed"
+                            )
+                        elif not ocr_text_raw:
+                            speed_audit["ocr_status"] = "empty"
+                        else:
+                            speed_audit["ocr_status"] = "weak"
+                audit_ocr_val = str((ocr_vote or {}).get("value") or "").strip()
+                audit_ocr_conf = float((ocr_vote or {}).get("confidence") or 0.0)
+                conflict_trigger = ""
+                if ocr_vote is not None and audit_ocr_val == speed_audit_code_val:
+                    speed_audit["outcome"] = "confirmed_ocr"
+                    trace_event(
+                        "speed_value_audit_confirmed",
+                        code=str(code),
+                        value=speed_audit_code_val,
+                        source=str(ocr_vote.get("source") or "ocr"),
+                        confidence=round(audit_ocr_conf, 3),
+                        ocr_value=audit_ocr_val,
+                        digit_value=digit_audit_val,
+                        digit_confidence=round(digit_audit_conf, 3),
+                        via="rapidocr_audit",
+                    )
+                    if debug is not None:
+                        debug["speed_value_audit"] = dict(speed_audit)
+                elif ocr_vote is not None and audit_ocr_val != speed_audit_code_val:
+                    conflict_trigger = "ocr_opposed"
+                elif digit_disagrees:
+                    conflict_trigger = "digit_template_contradicts_ocr_unresolved"
+                elif digit_evidence_valid and digit_audit_val == speed_audit_code_val:
+                    speed_audit["outcome"] = "confirmed_digit_low_confidence"
+                    if debug is not None:
+                        debug["speed_value_audit"] = dict(speed_audit)
+                else:
+                    speed_audit["outcome"] = "inconclusive"
+                    if debug is not None:
+                        debug["speed_value_audit"] = dict(speed_audit)
+
+                if conflict_trigger:
+                    speed_audit["outcome"] = "conflict"
+                    speed_audit["conflict_trigger"] = conflict_trigger
+                    value_conflict_flag = True
+                    combined_votes = [
+                        dict(v) for v in (number_value.get("votes") or [])
+                    ]
+                    source_result = (
+                        audit_val
+                        if isinstance(audit_val, dict) and (audit_val.get("votes") or [])
+                        else audit_no_ocr
+                    )
+                    added_vote_keys: set[tuple[str, str, str, str]] = set()
+                    for vote in ((source_result or {}).get("votes") or []):
+                        if str(vote.get("source") or "") not in (
+                            "ocr", "ocr+digit", "digit_template",
+                        ):
+                            continue
+                        vote_copy = dict(vote)
+                        if (
+                            str(vote_copy.get("source") or "") == "digit_template"
+                            and digit_normalized
+                        ):
+                            vote_copy["value"] = digit_audit_val
+                            vote_copy["raw_value"] = digit_raw_val
+                            vote_copy["normalized_value"] = digit_audit_val
+                            vote_copy["normalized_from_separator"] = True
+                        vote_copy["accepted"] = False
+                        vote_copy["reason"] = "speed_value_audit_conflict"
+                        key = (
+                            str(vote_copy.get("source") or ""),
+                            str(vote_copy.get("value") or ""),
+                            str(vote_copy.get("confidence") or ""),
+                            str(vote_copy.get("reason") or ""),
+                        )
+                        if key in added_vote_keys:
+                            continue
+                        added_vote_keys.add(key)
+                        combined_votes.append(vote_copy)
+                    if digit_vote is not None and digit_disagrees:
+                        has_digit = any(
+                            str(v.get("source") or "") == "digit_template"
+                            for v in combined_votes
+                        )
+                        if not has_digit:
+                            vote_copy = dict(digit_vote)
+                            vote_copy["accepted"] = False
+                            vote_copy["reason"] = "speed_value_audit_conflict"
+                            if digit_normalized:
+                                vote_copy["raw_value"] = digit_raw_val
+                                vote_copy["normalized_value"] = digit_audit_val
+                                vote_copy["normalized_from_separator"] = True
+                                vote_copy["value"] = digit_audit_val
+                            combined_votes.append(vote_copy)
+                    for vote in combined_votes:
+                        if str(vote.get("source") or "") == "classifier_value":
+                            vote["accepted"] = False
+                            vote["reason"] = "conflicts_with_independent_reader_audit"
+                    number_value = dict(number_value)
+                    number_value["votes"] = combined_votes
+                    number_value["conflict"] = True
+                    rejection_reasons = list(number_value.get("rejection_reasons") or [])
+                    if "speed_value_audit_conflict" not in rejection_reasons:
+                        rejection_reasons.append("speed_value_audit_conflict")
+                    number_value["rejection_reasons"] = rejection_reasons
+                    conflict_event = {
+                        "code": str(code),
+                        "code_value": speed_audit_code_val,
+                        "trigger": conflict_trigger,
+                        "ocr_status": speed_audit.get("ocr_status"),
+                        "ocr_value": audit_ocr_val,
+                        "ocr_confidence": round(audit_ocr_conf, 3),
+                        "ocr_text": speed_audit.get("ocr_text", ""),
+                        "digit_value": digit_audit_val,
+                        "digit_value_raw": digit_raw_val,
+                        "digit_confidence": round(digit_audit_conf, 3),
+                        "digit_usable": bool(digit_audit_usable),
+                        "digit_normalized_from_separator": bool(digit_normalized),
+                        "selected_source": str(
+                            (ocr_vote or {}).get("source")
+                            or ("ocr" if ocr_vote else "digit_template")
+                        ),
+                        "votes": combined_votes,
+                        "reason": "speed_value_audit_conflict",
+                    }
+                    trace_event("speed_value_audit_conflict", **conflict_event)
+                    if debug is not None:
+                        debug["speed_value_audit"] = dict(speed_audit)
+                        debug["value_conflict"] = conflict_event
+
+        if (not value_from_classifier or uncertain_speed_cls) and code and (
             code.startswith("P.127-")
             or code in HEIGHT_CODES
             or code.startswith("R.306")
@@ -1648,7 +3302,9 @@ class TrafficSignVisionEngine:
             # confirmed, the sign is an auxiliary text plate, or a speed
             # prediction is uncertain.  This keeps normal speed signs fast.
             need_ocr = bool(
-                code.startswith("S.508")
+                uncertain_speed_cls
+                or safe_height_override
+                or code.startswith("S.508")
                 or (code in HEIGHT_CODES and geometry_confirmed is None)
                 or (
                     code.startswith("P.127-")
@@ -1660,39 +3316,218 @@ class TrafficSignVisionEngine:
                     need_ocr = False
                 else:
                     self._ocr_calls += 1
+            read_code = code
+            if code in VALUE_CLASSES and not code.startswith("P.127-"):
+                read_code = str(VALUE_CLASSES[code].get("base_code") or code)
+            prior_number_value = number_value
             try:
-                number_value = read_sign_value(crop, code, use_ocr=need_ocr)
+                number_value = read_sign_value(crop, read_code, use_ocr=need_ocr)
             except Exception:
                 number_value = None
-            if number_value is None and not need_ocr:
+            if (
+                number_value is None
+                or (isinstance(number_value, dict) and number_value.get("conflict"))
+            ) and not need_ocr:
                 if self._ocr_calls < self._ocr_max_calls:
                     self._ocr_calls += 1
                     try:
-                        number_value = read_sign_value(crop, code, use_ocr=True)
+                        ocr_number_value = read_sign_value(crop, read_code, use_ocr=True)
+                        if ocr_number_value is not None:
+                            number_value = ocr_number_value
                     except Exception:
-                        number_value = None
+                        pass
+            if number_value is None:
+                number_value = prior_number_value
+            if isinstance(number_value, dict) and number_value.get("conflict"):
+                # Khi OCR và mô hình neural (YOLO/classifier) cùng xác nhận một trị số tốc độ
+                # nhưng bộ ghép mẫu pixel digit_template đọc lệch (vd font số 50 đậm/gạch chéo),
+                # ưu tiên đồng thuận neural + OCR thay vì để digit_template gây mâu thuẫn giả.
+                resolved_by_neural_ocr = False
+                if str(code).startswith("P.127-"):
+                    code_val = str(code).split("-", 1)[1].strip()
+                    votes = list(number_value.get("votes") or [])
+                    ocr_vote = next(
+                        (
+                            v for v in votes
+                            if v.get("source") == "ocr"
+                            and v.get("usable")
+                            and str(v.get("value") or "").strip() == code_val
+                            and not str(v.get("suffix") or "").strip()
+                        ),
+                        None,
+                    )
+                    other_usable = [
+                        v for v in votes
+                        if v.get("usable") and v.get("source") != "ocr"
+                    ]
+                    only_digit_disagrees = bool(
+                        other_usable and all(v.get("source") == "digit_template" for v in other_usable)
+                    )
+                    yolo_confirms_val = bool(
+                        yolo_code is not None
+                        and str(yolo_code) == str(code)
+                        and float(yolo_conf) >= 0.70
+                    )
+                    cls_val_prob = 0.0
+                    if isinstance(cls_best, dict):
+                        for item in (cls_best.get("top") or [])[:3]:
+                            ic = str(item.get("code") or "")
+                            if ic in (f"P.127-{code_val}", f"R.306-{code_val}"):
+                                cls_val_prob += float(item.get("score") or 0.0)
+                    cls_confirms_val = cls_val_prob >= 0.70
+                    if ocr_vote is not None and only_digit_disagrees and (yolo_confirms_val or cls_confirms_val):
+                        resolved_votes = []
+                        for v in votes:
+                            vc = dict(v)
+                            if vc.get("source") == "ocr":
+                                vc["accepted"] = True
+                                vc["reason"] = "neural_ocr_consensus"
+                            elif vc.get("source") == "digit_template":
+                                vc["accepted"] = False
+                                vc["reason"] = "overruled_by_neural_ocr_consensus"
+                            resolved_votes.append(vc)
+                        number_value = dict(number_value)
+                        number_value.update(
+                            {
+                                "text": f"{code_val} km/h",
+                                "value": code_val,
+                                "code": str(code),
+                                "source": "ocr",
+                                "confidence": round(float(ocr_vote.get("confidence") or 0.0), 3),
+                                "conflict": False,
+                                "independent": True,
+                                "usable": True,
+                                "votes": resolved_votes,
+                                "rejection_reasons": [
+                                    r for r in (number_value.get("rejection_reasons") or [])
+                                    if r != "vote_conflict"
+                                ],
+                            }
+                        )
+                        resolved_by_neural_ocr = True
+                        trace_event(
+                            "value_conflict_resolved",
+                            code=str(code),
+                            value=code_val,
+                            ocr_confidence=float(ocr_vote.get("confidence") or 0.0),
+                            yolo_conf=round(float(yolo_conf), 4),
+                            cls_val_prob=round(cls_val_prob, 4),
+                            reason="neural_ocr_consensus_over_digit_template",
+                        )
+                if not resolved_by_neural_ocr:
+                    value_conflict_flag = True
+                    conflict_event = {
+                        "code": str(code),
+                        "selected_source": number_value.get("source"),
+                        "selected_value": number_value.get("value"),
+                        "votes": list(number_value.get("votes") or []),
+                        "reason": "value_conflict",
+                    }
+                    trace_event("value_conflict", **conflict_event)
+                    if debug is not None:
+                        debug["value_conflict"] = conflict_event
 
-            if not code.startswith("S.508") and geometry_confirmed is None:
+            if not code.startswith("S.508") and (geometry_confirmed is None or uncertain_speed_cls):
                 suggested = str((number_value or {}).get("code") or "")
                 raw_value = str((number_value or {}).get("value") or "").strip()
                 ocr_suffix = str((number_value or {}).get("ocr_suffix") or "")
+                allow_suffix_switch = bool(
+                    uncertain_speed_cls
+                    and ocr_suffix in ("t", "m")
+                    and suggested in ("P.115", "P.116", "P.117", "P.118")
+                    and suggested != read_code
+                )
+                keep_specific_subclass = bool(
+                    code in VALUE_CLASSES and suggested == read_code
+                )
+                blocked_value_read = False
                 if (
                     suggested
                     and suggested != code
+                    and not keep_specific_subclass
                     and (suggested.startswith("P.127-") or suggested in HEIGHT_CODES)
-                    and self._value_change_keeps_family(code, suggested)
+                    and (self._value_change_keeps_family(code, suggested) or allow_suffix_switch)
                 ):
-                    code = suggested
                     source = str((number_value or {}).get("source") or "")
-                    bits.append("ocr_value" if "ocr" in source else "number_refiner")
+                    source_side_read = int(source_min_side) if source_min_side and source_min_side > 0 else int(min(crop.shape[:2]))
+                    speed_overwrite_too_small = bool(
+                        not refiner_ok
+                        and (str(code).startswith("P.127-") or suggested.startswith("P.127-"))
+                    )
+                    value_read_conflicted = bool(
+                        (number_value or {}).get("conflict")
+                        or (isinstance(number_value, dict) and number_value.get("usable") is False)
+                    )
+                    if speed_overwrite_too_small or value_read_conflicted:
+                        blocked_value_read = True
+                        blocked_event = {
+                            "from": str(code),
+                            "to": str(code),
+                            "candidate": suggested,
+                            "source": source,
+                            "source_min_side": source_side_read,
+                            "refiner_min_side": int(refiner_min_side),
+                            "confidence": round(float((number_value or {}).get("confidence") or 0.0), 4),
+                            "reason": (
+                                "value_conflict_no_overwrite"
+                                if value_read_conflicted
+                                else "source_min_side_too_small"
+                            ),
+                        }
+                        trace_event("value_read_blocked", **blocked_event)
+                        if debug is not None:
+                            debug.setdefault("code_scores", {})["read_sign_value"] = dict(blocked_event)
+                            debug["value_read_blocked"] = dict(blocked_event)
+                    else:
+                        code = suggested
+                        if allow_suffix_switch:
+                            value_from_classifier = False
+                            cls_value = None
+                        bits.append("ocr_value" if "ocr" in source else "number_refiner")
+                        trace_event(
+                            "value_code_change",
+                            **{
+                                "to": str(code),
+                                "source": source,
+                                "confidence": round(float((number_value or {}).get("confidence") or 0.0), 4),
+                                "conflict": bool((number_value or {}).get("conflict")),
+                                "reason": "value_reader_suggested_code",
+                            },
+                        )
                 elif code == "P.115" and ocr_suffix != "t" and raw_value.isdigit():
                     numeric = int(raw_value)
                     if numeric in SPEED_LIMIT_VALUES and numeric >= 40:
                         code = f"P.127-{numeric}"
                         bits.append("speed_value")
+                if blocked_value_read and code.startswith("P.127-"):
+                    # Keep the displayed value tied to the code actually kept,
+                    # but never pretend a code-derived prior is an independent
+                    # 1.0-confidence reading.
+                    kept_value = str(code).split("-", 1)[1]
+                    number_value = {
+                        "text": f"{kept_value} km/h",
+                        "value": kept_value,
+                        "confidence": 0.0,
+                        "code": code,
+                        "suffix": "",
+                        "unit": "km/h",
+                        "ocr_suffix": "",
+                        "ocr_text": "",
+                        "source": "code",
+                        "independent": False,
+                        "conflict": bool(value_conflict_flag),
+                        "derived_from_code": True,
+                        "votes": list((number_value or {}).get("votes") or []),
+                        "rejection_reasons": ["code_prior_not_independent"],
+                    }
 
             # Rebuild the display text to match the final code.
             if number_value is not None:
+                if isinstance(number_value, dict):
+                    number_value.setdefault("unit", self._value_unit_for_code(code))
+                    number_value["conflict"] = bool(
+                        number_value.get("conflict") or value_conflict_flag
+                    )
                 if code.startswith("P.127-"):
                     speed_value = str(
                         number_value.get("value") or code.split("-", 1)[1]
@@ -1701,6 +3536,7 @@ class TrafficSignVisionEngine:
                     number_value["value"] = speed_value
                     number_value["code"] = code
                     number_value["suffix"] = ""
+                    number_value["unit"] = "km/h"
                 elif code in HEIGHT_CODES:
                     raw_value = str(number_value.get("value") or "")
                     if raw_value:
@@ -1709,45 +3545,245 @@ class TrafficSignVisionEngine:
                         number_value["text"] = f"{display}{suffix}"
                         number_value["code"] = code
                         number_value["suffix"] = suffix
+                        number_value["unit"] = suffix
+
+        # Independent face shape/symbol evidence, computed before any verifier
+        # can overwrite the code so downstream checks never depend on the
+        # post-override code alone.
+        if cached_face_crop is None:
+            cached_face_crop = inspect_face(crop)
+        face = cached_face_crop
+        face_crop_source = "padded"
+        if face.shape == "blue_panel" and inner_crop is not None and inner_crop.size:
+            # A saturated blue background around the 8% padding turns a blue
+            # disc into a crop-filling "blue_panel".  The exact box crop keeps
+            # the disc boundary separate from the padding background.
+            inner_face = inspect_face(inner_crop)
+            if inner_face.shape == "blue_disc":
+                face = inner_face
+                face_crop_source = "inner"
+        if debug is not None:
+            debug.setdefault("code_scores", {})["face"] = {
+                "shape": face.shape,
+                "symbol": face.symbol,
+            }
+
+        # A narrow raised 't' can look like a final digit to the classifier.
+        # Reuse the OCR vote and require both the unit and a matching weight
+        # template in the exact box. Preserve the conflict for manual review.
+        if (
+            speed_audit.get("outcome") == "conflict"
+            and str(code or "").startswith("P.127-")
+            and inner_crop is not None and inner_crop.size
+        ):
+            weight = read_sign_value(inner_crop, "P.115", use_ocr=False)
+            if (
+                weight and weight.get("usable")
+                and (weight.get("digit_template") or {}).get("raised_unit")
+                and weight.get("value") == speed_audit.get("ocr_value")
+            ):
+                weight_match = self.prohibitory_matcher.match(inner_crop)
+                if (weight_match and weight_match["best_code"] == "P.115"
+                        and weight_match["best_score"] >= 0.60 and weight_match["margin"] >= 0.025):
+                    trace_event("raised_weight_unit", previous=code, value=weight["value"],
+                                template_score=weight_match["best_score"])
+                    code = "P.115"
+                    weight["conflict"] = True
+                    weight["independent"] = False
+                    number_value = weight
+                    bits.append("number_refiner")
+
+        # A padded crop can join the rims of two stacked signs. Check the
+        # exact detector box before the two-way turn refiner can lock out
+        # pedestrian evidence. P.112 has no dedicated detector class.
+        # A standalone crop can also be classified as a speed limit. Never
+        # discard a number read from the sign or a conflicting numeric vote.
+        speed_from_code_only = bool(
+            str(code or "").startswith("P.127-")
+            and (number_value or {}).get("source") == "code"
+            and not (number_value or {}).get("independent")
+            and not (number_value or {}).get("conflict")
+            and not value_conflict_flag
+            and not any(v.get("usable") for v in (number_value or {}).get("votes", []))
+        )
+        if (
+            (code in ("P.124a", "P.137") or speed_from_code_only)
+            and inner_crop is not None and inner_crop.size
+            and min(inner_crop.shape[:2]) >= 32
+            and face.shape == "red_ring" and not face.symbol
+            and (cls_best or {}).get("code") == "P.112"
+            and cls_score >= 0.90 and cls_margin >= 0.50
+            and (raw_cls or {}).get("code") == "P.112"
+            and has_red_diagonal(inner_crop)
+        ):
+            exact_icon = self.icon_verifier.verify(inner_crop)
+            record_verifier_probe("icon_verifier", exact_icon)
+            exact_match = None
+            if exact_icon is None:
+                exact_match = self.prohibitory_matcher.match(inner_crop)
+            icon_agrees = bool(exact_icon and exact_icon.get("code") == "P.112")
+            template_agrees = bool(
+                exact_match and exact_match.get("best_code") == "P.112"
+                and exact_match["best_score"] >= 0.56 and exact_match["margin"] >= 0.015
+            )
+            if icon_agrees or template_agrees:
+                old_code = code
+                code = "P.112"
+                number_value = None
+                if icon_agrees:
+                    verifier_score = float(exact_icon["score"])
+                    bits.append("icon_verifier")
+                else:
+                    matcher_res = exact_match
+                    bits.append("matcher")
+                if debug is not None:
+                    debug.setdefault("code_scores", {})["pedestrian_exact_roi"] = {
+                        "source": bits[-1], "code": code,
+                        "score": verifier_score if icon_agrees else exact_match["best_score"],
+                        "margin": (exact_icon or exact_match)["margin"],
+                        "red_diagonal": True,
+                    }
+                trace_event(
+                    "pedestrian_exact_roi",
+                    **{"from": old_code, "to": code, "source": bits[-1],
+                       "score": verifier_score if icon_agrees else exact_match["best_score"],
+                       "cls_score": round(float(cls_score), 4)},
+                )
+
+        # Segmentation can erase the rider on a motorcycle. If the two
+        # classifiers disagree, check the untouched box before accepting a
+        # bicycle. Keep the disagreement in the review decision.
+        if (
+            code == "P.110a" and (raw_cls or {}).get("code") == "P.104"
+            and (seg_cls or {}).get("code") == "P.110a"
+            and inner_crop is not None and inner_crop.size
+            and min(inner_crop.shape[:2]) >= 32 and has_red_diagonal(inner_crop)
+        ):
+            rider = self.icon_verifier.verify(inner_crop)
+            record_verifier_probe("icon_verifier", rider)
+            if rider and rider["code"] == "P.104":
+                code = "P.104"
+                verifier_score = float(rider["score"])
+                bits.append("icon_verifier")
+                trace_event("rider_exact_roi", previous="P.110a", score=verifier_score)
 
         # P.124c/d/e/f and P.124a/P.137 symbol variants
+        symbol_confirmed = False
+        symbol_refiner_score = 0.0
+        symbol_refiner_low_evidence = False
+        symbol_refiner_blocked_consensus = False
+        symbol_consensus = bool(
+            yolo_code is not None
+            and cls_best is not None
+            and str(yolo_code) == str(cls_best.get("code") or "")
+            and str(yolo_code) == str(code or "")
+            and float(yolo_conf) >= 0.65
+            and float(cls_score) >= 0.75
+            and float(cls_margin) >= 0.20
+        )
+
+        def _handle_symbol_variant(variant_code: str | None, variant_score: float, kind: str) -> None:
+            nonlocal code, symbol_confirmed, symbol_refiner_score, symbol_refiner_low_evidence, symbol_refiner_blocked_consensus
+            if not variant_code:
+                return
+            if variant_code == code:
+                symbol_confirmed = True
+                return
+            old_code = str(code)
+            event = {
+                "from": old_code,
+                "to": str(code),
+                "candidate": str(variant_code),
+                "score": round(float(variant_score), 4),
+                "evidence_source": kind,
+                "code_source": "sign_symbol_refiner",
+            }
+            if debug is not None:
+                debug.setdefault("code_scores", {})["sign_symbol_refiner"] = dict(event)
+            if symbol_consensus:
+                # A strong YOLO+classifier consensus may only be flipped when
+                # the structural branch carries independent high evidence.
+                event["reason"] = "yolo_classifier_consensus"
+                symbol_refiner_blocked_consensus = True
+                trace_event("sign_symbol_refiner_blocked", **event)
+                if debug is not None:
+                    debug["sign_symbol_refiner_blocked"] = dict(event)
+                return
+            if variant_score < 0.55:
+                event["reason"] = "low_evidence_score"
+                symbol_refiner_low_evidence = True
+                trace_event("sign_symbol_refiner_blocked", **event)
+                if debug is not None:
+                    debug["sign_symbol_refiner_blocked"] = dict(event)
+                return
+            code = variant_code
+            symbol_confirmed = True
+            symbol_refiner_score = float(variant_score)
+            bits.append("sign_symbol_refiner")
+            trace_event(
+                "sign_symbol_refiner",
+                **{
+                    **event,
+                    "variant": str(variant_code),
+                    "to": str(code),
+                },
+            )
+
         if code in ("P.124c", "P.124d", "P.124e", "P.124f") and refiner_ok:
             try:
-                variant = distinguish_124_variants(crop, code)
+                variant_code, variant_score = distinguish_124_variants_evidence(crop, code)
             except Exception:
-                variant = None
-            if variant and variant != code:
-                code = variant
-                bits.append("sign_symbol_refiner")
+                variant_code, variant_score = None, 0.0
+            _handle_symbol_variant(variant_code, variant_score, "distinguish_124_variants")
         elif code in ("P.124a", "P.137") and refiner_ok:
             try:
-                variant = distinguish_uturn_split(crop)
+                variant_code, variant_score = distinguish_uturn_split_evidence(crop)
             except Exception:
-                variant = None
-            if variant and variant != code:
-                code = variant
-                bits.append("sign_symbol_refiner")
+                variant_code, variant_score = None, 0.0
+            _handle_symbol_variant(variant_code, variant_score, "distinguish_uturn_split")
         if code in ("P.124c", "P.124d") and refiner_ok:
             try:
-                variant = distinguish_123_124(crop, code)
+                variant_code, variant_score = distinguish_123_124_evidence(crop, code)
             except Exception:
-                variant = None
-            if variant and variant != code:
-                code = variant
-                bits.append("sign_symbol_refiner")
+                variant_code, variant_score = None, 0.0
+            _handle_symbol_variant(variant_code, variant_score, "distinguish_123_124")
 
         # Icon verifier for the P.104/P.110a/P.111a/P.112 family
         current_meta = resolve_yolo_label(code) if code else None
-        need_icon = (
-            code is None
-            or (
-                code in ICON_FAMILY_CODES
-                and (cls_best is None or cls_score < 0.60 or yolo_conf < 0.55)
-            )
-            or (
-                current_meta is not None
-                and current_meta["category"] == "prohibitory"
-                and (cls_best is None or cls_score < 0.55)
+        crop_icon_side = (
+            int(source_min_side) if source_min_side and source_min_side > 0
+            else int(min(crop.shape[:2]))
+        )
+        cls_code_for_icon = str((cls_best or {}).get("code") or "")
+        numeric_sign = bool(
+            str(code or "").startswith(("P.127-", "R.306"))
+            or str(code or "") in ("P.115", "P.116", "P.117", "P.118", "P.119")
+            or str(code or "") in VALUE_CLASSES
+        )
+        need_icon = bool(
+            crop_icon_side >= 32
+            and not symbol_confirmed
+            and not numeric_sign
+            and (
+                code is None
+                or (
+                    (
+                        code in ICON_FAMILY_CODES
+                        or (
+                            current_meta is not None
+                            and current_meta.get("category") == "prohibitory"
+                        )
+                    )
+                    and (
+                        cls_best is None
+                        or cls_score < 0.85
+                        or cls_code_for_icon != code
+                        or (
+                            code in ("P.124c", "P.124d", "P.124e", "P.124f")
+                            and symbol_refiner_blocked_consensus
+                        )
+                    )
+                )
             )
         )
         if need_icon:
@@ -1755,10 +3791,144 @@ class TrafficSignVisionEngine:
                 icon = self.icon_verifier.verify(crop)
             except Exception:
                 icon = None
-            if icon and icon["code"] != code:
-                code = icon["code"]
-                bits.append("icon_verifier")
-                verifier_score = float(icon.get("score", 0.0) or 0.0)
+            record_verifier_probe("icon_verifier", icon)
+            if icon and debug is not None:
+                debug.setdefault("code_scores", {})["icon"] = {
+                    "code": icon.get("code"),
+                    "score": round(float(icon.get("score", 0.0) or 0.0), 4),
+                    "margin": round(float(icon.get("margin", 0.0) or 0.0), 4),
+                    "runner_up": icon.get("runner_up", ""),
+                    "scores": dict(icon.get("scores") or {}),
+                }
+            if (
+                icon
+                and icon["code"] != code
+                and float(icon.get("score", 0.0) or 0.0) >= 0.35
+                and float(icon.get("margin", 0.0) or 0.0) >= 0.06
+            ):
+                icon_candidate = str(icon["code"])
+                symbol_code = face.symbol if face.symbol in ("P.136", "P.138", "P.139") else ""
+                # A visible arrow symbol and the classifier agree on a
+                # straight/left/right arrow family; an icon verifier from the
+                # pedestrian/vehicle family must not overwrite that consensus.
+                # On small crops the arrow family splits probability across
+                # P.136/P.138/P.139; in that case require exact symbol ==
+                # classifier top-1, red-ring geometry, positive margin and
+                # matcher top confirmation instead of cross-branch raw scores.
+                matcher_scores_for_icon = ((matcher_res or {}).get("scores") or {})
+                matcher_symbol_score = float(matcher_scores_for_icon.get(symbol_code, 0.0) or 0.0)
+                matcher_icon_score = float(matcher_scores_for_icon.get(icon_candidate, 0.0) or 0.0)
+                matcher_confirms_symbol = bool(
+                    symbol_code
+                    and str((matcher_res or {}).get("best_code") or "") == symbol_code
+                    and matcher_symbol_score >= max(0.50, matcher_icon_score)
+                )
+                strong_arrow_consensus = bool(
+                    symbol_code
+                    and symbol_code != icon_candidate
+                    and (cls_code_for_icon == symbol_code or code == symbol_code)
+                    and cls_score >= 0.45
+                    and cls_margin >= 0.15
+                )
+                cls_top2_contains_symbol = any(
+                    str(item.get("code") or "") == symbol_code
+                    and float(item.get("score") or 0.0) >= 0.30
+                    for item in ((cls_best or {}).get("top") or [])[:2]
+                )
+                small_arrow_consensus = bool(
+                    symbol_code
+                    and symbol_code != icon_candidate
+                    and face.shape == "red_ring"
+                    and (
+                        cls_code_for_icon == symbol_code
+                        or (code == symbol_code and cls_top2_contains_symbol)
+                    )
+                    and cls_score >= 0.35
+                    and cls_margin > 0.0
+                    and matcher_confirms_symbol
+                )
+                arrow_consensus = bool(
+                    symbol_code
+                    and symbol_code != icon_candidate
+                    and icon_candidate not in ("P.136", "P.138", "P.139")
+                    and (strong_arrow_consensus or small_arrow_consensus)
+                )
+                strong_yolo_cls_consensus = bool(
+                    yolo_code is not None
+                    and cls_best is not None
+                    and str(yolo_code) == cls_code_for_icon
+                    and str(yolo_code) == str(code or "")
+                    and float(yolo_conf) >= 0.65
+                    and float(cls_score) >= 0.75
+                    and float(cls_margin) >= 0.20
+                )
+                consensus_icon_blocked = bool(
+                    strong_yolo_cls_consensus
+                    and icon_candidate in self._detector_codes()
+                )
+                if arrow_consensus:
+                    if debug is not None:
+                        debug["icon_verifier_blocked"] = {
+                            "candidate": icon_candidate,
+                            "score": round(float(icon.get("score", 0.0) or 0.0), 4),
+                            "margin": round(float(icon.get("margin", 0.0) or 0.0), 4),
+                            "reason": "face_symbol_classifier_consensus",
+                        }
+                    trace_event(
+                        "icon_verifier_blocked",
+                        candidate=icon_candidate,
+                        **{
+                            "from": code,
+                            "to": code,
+                            "score": round(float(icon.get("score", 0.0) or 0.0), 4),
+                            "margin": round(float(icon.get("margin", 0.0) or 0.0), 4),
+                            "face_symbol": face.symbol,
+                            "cls_code": cls_code_for_icon,
+                            "cls_score": round(float(cls_score), 4),
+                            "cls_margin": round(float(cls_margin), 4),
+                            "reason": "face_symbol_classifier_consensus",
+                        },
+                    )
+                elif consensus_icon_blocked:
+                    if debug is not None:
+                        debug["icon_verifier_blocked"] = {
+                            "candidate": icon_candidate,
+                            "score": round(float(icon.get("score", 0.0) or 0.0), 4),
+                            "margin": round(float(icon.get("margin", 0.0) or 0.0), 4),
+                            "reason": "yolo_classifier_consensus",
+                        }
+                    trace_event(
+                        "icon_verifier_blocked",
+                        candidate=icon_candidate,
+                        **{
+                            "from": code,
+                            "to": code,
+                            "score": round(float(icon.get("score", 0.0) or 0.0), 4),
+                            "margin": round(float(icon.get("margin", 0.0) or 0.0), 4),
+                            "face_symbol": face.symbol,
+                            "cls_code": cls_code_for_icon,
+                            "cls_score": round(float(cls_score), 4),
+                            "cls_margin": round(float(cls_margin), 4),
+                            "reason": "yolo_classifier_consensus",
+                        },
+                    )
+                else:
+                    old_code = str(code) if code else None
+                    code = icon_candidate
+                    bits.append("icon_verifier")
+                    verifier_score = float(icon.get("score", 0.0) or 0.0)
+                    trace_event(
+                        "icon_verifier",
+                        **{
+                            "from": old_code,
+                            "to": code,
+                            "score": round(float(icon.get("score", 0.0) or 0.0), 4),
+                            "margin": round(float(icon.get("margin", 0.0) or 0.0), 4),
+                            "face_symbol": face.symbol,
+                            "cls_code": cls_code_for_icon,
+                            "cls_score": round(float(cls_score), 4),
+                        },
+                    )
 
         # Warning verifier for the seven triangular QCVN templates
         current_meta = resolve_yolo_label(code) if code else None
@@ -1772,6 +3942,7 @@ class TrafficSignVisionEngine:
                 warning = self.warning_verifier.verify(crop)
             except Exception:
                 warning = None
+            record_verifier_probe("warning_verifier", warning)
             if warning and warning["code"] != code:
                 code = warning["code"]
                 bits.append("warning_verifier")
@@ -1783,6 +3954,7 @@ class TrafficSignVisionEngine:
                 stop = self.stop_verifier.verify(crop)
             except Exception:
                 stop = None
+            record_verifier_probe("stop_verifier", stop)
             if stop:
                 code = "R.122"
                 bits.append("stop_verifier")
@@ -1804,26 +3976,152 @@ class TrafficSignVisionEngine:
         # crops; only accept strong octagon + red fill + white STOP blobs.
         stop_score = 0.0
         stop_probe = None
-        if code not in ("R.122", "P.122") and color_profile["core_red"] >= 0.22:
+        stop_candidate = str(code or "") in ("R.122", "P.122")
+        stop_bg_uncertain = False
+        stop_independent_confirmed = False
+        need_stop_probe = bool(
+            "stop_verifier" not in bits
+            and (
+                (
+                    color_profile["core_red"] >= 0.22
+                    and (not stop_candidate or fallback)
+                )
+                or (dropped_background and stop_candidate)
+                or (
+                    stop_candidate
+                    and str(yolo_code or "") in ("R.122", "P.122")
+                    and not fallback
+                )
+            )
+        )
+        if need_stop_probe:
             try:
                 stop_probe = self.stop_verifier.verify(crop)
             except Exception:
                 stop_probe = None
+            record_verifier_probe("stop_verifier", stop_probe)
             if stop_probe is not None:
                 stop_score = float(stop_probe.get("score", 0.0))
-                if stop_score >= 0.70 and float(stop_probe.get("redfill", 0.0)) >= 0.55:
+                if (
+                    not (dropped_background and stop_candidate)
+                    and stop_score >= 0.70
+                    and float(stop_probe.get("redfill", 0.0)) >= 0.55
+                ):
+                    old_code = str(code) if code else None
                     code = "R.122"
                     meta = resolve_yolo_label(code) or meta
                     bits.append("stop_verifier")
                     verifier_score = stop_score
-                    if debug is not None:
-                        debug["trace"].append({
-                            "event": "stop_rescue", "score": stop_score,
+                    trace_event(
+                        "stop_rescue",
+                        **{
+                            "from": old_code,
+                            "to": code,
+                            "score": stop_score,
                             "redfill": stop_probe.get("redfill"),
                             "white_blobs": stop_probe.get("white_blobs"),
-                        })
+                        },
+                    )
         if debug is not None:
             debug["stop_probe"] = stop_probe
+            debug.setdefault("code_scores", {})["stop"] = stop_probe
+
+        # A strong background objection to a YOLO STOP candidate must be
+        # resolved independently by octagon shape + STOP lettering.  Clear
+        # background evidence (raincoat, tail-light, logo) is rejected; a
+        # sign-shaped but unreadable/dark STOP stays review-only, never verified.
+        if dropped_background and stop_candidate:
+            ch, cw = crop.shape[:2]
+            aspect = cw / float(max(1, ch))
+            hsv_stop = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            red_stop, _b, _y = self._hsv_masks(hsv_stop)
+            red_stop = cv2.morphologyEx(
+                red_stop, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)
+            )
+            stop_metrics = self._contour_metrics(red_stop)
+            stop_circularity = float((stop_metrics or {}).get("circularity", 0.0))
+            stop_solidity = float((stop_metrics or {}).get("solidity", 0.0))
+            stop_vertices = int((stop_metrics or {}).get("vertices", 0))
+            stop_extent = float((stop_metrics or {}).get("extent", 0.0))
+            stop_redfill = 0.0
+            stop_circle_ratio = 0.0
+            if stop_metrics is not None:
+                sx, sy, sw, sh = stop_metrics["bbox"]
+                stop_redfill = float(
+                    np.count_nonzero(red_stop[sy:sy + sh, sx:sx + sw])
+                ) / float(max(1, sw * sh))
+                _center, _radius = cv2.minEnclosingCircle(stop_metrics["contour"])
+                if _radius > 0:
+                    stop_circle_ratio = float(stop_metrics["area"]) / float(
+                        math.pi * _radius * _radius
+                    )
+            octagon_shape_ok = bool(
+                stop_metrics is not None
+                and 0.75 <= aspect <= 1.35
+                and stop_circularity >= 0.65
+                and stop_solidity >= 0.88
+                and 6 <= stop_vertices <= 10
+                and stop_extent >= 0.55
+                and stop_redfill >= 0.55
+                # A regular octagon fills ~0.90 of its circumcircle; a red
+                # circular logo fills ~0.98–1.0 and is not a STOP octagon.
+                and 0.72 <= stop_circle_ratio <= 0.94
+            )
+            stop_probe_ok = bool(
+                stop_probe is not None
+                and stop_score >= 0.85
+                and float(stop_probe.get("redfill", 0.0)) >= 0.55
+                and 2 <= int(stop_probe.get("white_blobs", 0) or 0) <= 6
+                and float(stop_probe.get("white_fill", 1.0) or 0.0) <= 0.45
+                and octagon_shape_ok
+            )
+            if debug is not None:
+                debug["stop_bg_check"] = {
+                    "classifier_objection_score": (
+                        background_objection.get("score") if background_objection else None
+                    ),
+                    "classifier_objection_margin": (
+                        background_objection.get("margin") if background_objection else None
+                    ),
+                    "stop_score": round(stop_score, 4),
+                    "stop_probe": stop_probe,
+                    "aspect": round(aspect, 3),
+                    "circularity": round(stop_circularity, 3),
+                    "solidity": round(stop_solidity, 3),
+                    "vertices": stop_vertices,
+                    "extent": round(stop_extent, 3),
+                    "redfill": round(stop_redfill, 3),
+                    "circle_area_ratio": round(stop_circle_ratio, 3),
+                    "octagon_shape_ok": octagon_shape_ok,
+                    "confirmed": stop_probe_ok,
+                }
+            if stop_probe_ok:
+                code = "R.122"
+                meta = resolve_yolo_label(code) or meta
+                if "stop_verifier" not in bits:
+                    bits.append("stop_verifier")
+                verifier_score = stop_score
+                stop_independent_confirmed = True
+                if background_objection is not None:
+                    background_objection["resolved_by"] = "stop_verifier"
+                    if debug is not None:
+                        debug["classifier_objection"] = dict(background_objection)
+                    trace_event(
+                        "background_objection_resolved",
+                        **{"to": code, "score": round(stop_score, 4)},
+                    )
+            elif octagon_shape_ok:
+                stop_bg_uncertain = True
+                trace_event(
+                    "stop_background_uncertain",
+                    **{"to": code, "score": round(stop_score, 4), "shape_ok": True},
+                )
+            else:
+                trace_event(
+                    "stop_background_rejected",
+                    **{"to": code, "score": round(stop_score, 4), "shape_ok": False},
+                )
+                return reject("classifier_background_stop_unconfirmed")
 
         # Fallback STOP needs a canonical octagon + classifier consensus; the
         # old fallback accepted red backgrounds and barriers as STOP.
@@ -1843,12 +4141,108 @@ class TrafficSignVisionEngine:
                 and cls_stop in ("R.122", "P.122")
                 and cls_score >= 0.60
             )
+            stop_deskew = None
+            # A steeply tilted STOP (e.g. duong-sat.jpg ~65 deg) passes the
+            # octagon/lettering probe but raw cls_v9 can read the rotated glyph
+            # as a prohibitory sign.  Only for an already strong fallback STOP
+            # probe, retry cls_v9 once on the angle-deskewed crop and require
+            # very strong STOP consensus.  Never relax the geometry/FP gates.
             if (
-                not (0.80 <= aspect <= 1.25)
-                or stop_metrics is None
-                or stop_circularity < 0.65
-                or not stop_cls_ok
+                not stop_cls_ok
+                and stop_probe is not None
+                and stop_metrics is not None
             ):
+                probe_score = float(stop_probe.get("score", 0.0) or 0.0)
+                probe_redfill = float(stop_probe.get("redfill", 0.0) or 0.0)
+                probe_blobs = int(stop_probe.get("white_blobs", 0) or 0)
+                probe_white_fill = float(stop_probe.get("white_fill", 1.0) or 0.0)
+                if (
+                    probe_score >= 0.85
+                    and probe_redfill >= 0.55
+                    and 2 <= probe_blobs <= 6
+                    and probe_white_fill <= 0.45
+                ):
+                    try:
+                        rect = cv2.minAreaRect(stop_metrics["contour"])
+                        tilt = float(rect[2])
+                        if 8.0 <= abs(tilt) <= 82.0:
+                            ch2, cw2 = crop.shape[:2]
+                            side = int(math.ceil(max(ch2, cw2) * 1.2))
+                            top_pad = (side - ch2) // 2
+                            left_pad = (side - cw2) // 2
+                            sq = cv2.copyMakeBorder(
+                                crop,
+                                top_pad,
+                                side - ch2 - top_pad,
+                                left_pad,
+                                side - cw2 - left_pad,
+                                cv2.BORDER_REPLICATE,
+                            )
+                            rot_mat = cv2.getRotationMatrix2D(
+                                (side / 2.0, side / 2.0), tilt, 1.0
+                            )
+                            rot_crop = cv2.warpAffine(
+                                sq,
+                                rot_mat,
+                                (side, side),
+                                flags=cv2.INTER_LINEAR,
+                                borderMode=cv2.BORDER_REPLICATE,
+                            )
+                            rot_cls = self._classify_257(rot_crop)
+                            if rot_cls is not None:
+                                rot_code = str(rot_cls.get("code") or "")
+                                rot_score = float(rot_cls.get("score", 0.0) or 0.0)
+                                rot_margin = float(rot_cls.get("margin", 0.0) or 0.0)
+                                stop_deskew = {
+                                    "angle": round(tilt, 2),
+                                    "side": side,
+                                    "cls_code": rot_code,
+                                    "cls_score": round(rot_score, 4),
+                                    "cls_margin": round(rot_margin, 4),
+                                    "top": list(rot_cls.get("top") or [])[:5],
+                                }
+                                if (
+                                    rot_code in ("R.122", "P.122")
+                                    and rot_score >= 0.90
+                                    and rot_margin >= 0.50
+                                ):
+                                    cls_best = rot_cls
+                                    cls_score = rot_score
+                                    cls_margin = rot_margin
+                                    cls_stop = rot_code
+                                    stop_cls_ok = True
+                                    if debug is not None:
+                                        debug["stop_deskew"] = dict(stop_deskew)
+                                    trace_event(
+                                        "stop_deskew_rescue",
+                                        angle=round(tilt, 2),
+                                        to=rot_code,
+                                        cls_score=round(rot_score, 4),
+                                        cls_margin=round(rot_margin, 4),
+                                    )
+                    except Exception:
+                        stop_deskew = None
+            deskew_confirmed = bool(
+                stop_cls_ok
+                and stop_deskew is not None
+                and cls_stop in ("R.122", "P.122")
+                and cls_score >= 0.90
+                and cls_margin >= 0.50
+            )
+            if deskew_confirmed:
+                # The deskewed high-confidence STOP consensus is an
+                # independent check; allow the tilted-sign geometry envelope
+                # while still requiring a near-regular red octagon.
+                aspect_ok = 0.75 <= aspect <= 1.30
+                circularity_ok = (
+                    stop_metrics is not None and stop_circularity >= 0.55
+                )
+            else:
+                aspect_ok = 0.80 <= aspect <= 1.25
+                circularity_ok = (
+                    stop_metrics is not None and stop_circularity >= 0.65
+                )
+            if not (aspect_ok and circularity_ok and stop_cls_ok):
                 return reject("fallback_stop_unconfirmed")
             if debug is not None:
                 debug["stop_fallback_check"] = {
@@ -1856,28 +4250,105 @@ class TrafficSignVisionEngine:
                     "circularity": round(stop_circularity, 3),
                     "cls_code": cls_stop,
                     "cls_score": round(float(cls_score), 4),
+                    "deskew_confirmed": deskew_confirmed,
+                    "deskew": stop_deskew,
                 }
 
         # A shape check can arbitrate conflicts without allowing the whole
         # classifier vocabulary to override every detector prediction.
-        face = inspect_face(crop)
-        face_crop_source = "padded"
-        if face.shape == "blue_panel" and inner_crop is not None and inner_crop.size:
-            # A saturated blue background around the 8% padding turns a blue
-            # disc into a crop-filling "blue_panel".  The exact box crop keeps
-            # the disc boundary separate from the padding background.
-            inner_face = inspect_face(inner_crop)
-            if inner_face.shape == "blue_disc":
-                face = inner_face
-                face_crop_source = "inner"
         cls_code = str((cls_best or {}).get("code") or "")
         face_code = ""
+        blue_arrow_family = {"R.301d", "R.301e", "R.301f", "R.308a", "R.308b"}
+        cls_top5_contains_face = False
+        if face.symbol:
+            for item in ((cls_best or {}).get("top") or [])[:5]:
+                if (
+                    str(item.get("code") or "") == face.symbol
+                    and float(item.get("score") or 0.0) >= 0.02
+                ):
+                    cls_top5_contains_face = True
+                    break
+        cls_top2_contains_face = False
+        if face.symbol:
+            for item in ((cls_best or {}).get("top") or [])[:2]:
+                if (
+                    str(item.get("code") or "") == face.symbol
+                    and float(item.get("score") or 0.0) >= 0.30
+                ):
+                    cls_top2_contains_face = True
+                    break
+        matcher_symbol_consensus = bool(
+            face.symbol in ("P.136", "P.138", "P.139")
+            and face.shape == "red_ring"
+            and str((matcher_res or {}).get("best_code") or "") == face.symbol
+            and float((matcher_res or {}).get("best_score", 0.0) or 0.0)
+            >= max(
+                0.55,
+                float(((matcher_res or {}).get("scores") or {}).get(face.symbol, 0.0) or 0.0),
+            )
+            and cls_top2_contains_face
+            and cls_score >= 0.35
+            and cls_margin > 0.0
+        )
+        blue_disc_family_consensus = bool(
+            face.shape == "blue_disc"
+            and face.symbol in ("R.308a", "R.308b", "R.301f")
+            and (
+                cls_code in blue_arrow_family
+                or str(yolo_code or "") in blue_arrow_family
+                or str(code or "") in blue_arrow_family
+            )
+            and (face.symbol == cls_code or cls_top5_contains_face)
+        )
         if face.symbol == "W.208" and "W.208" in (code, cls_code, yolo_code):
             face_code = face.symbol
-        elif face.symbol in ("P.138", "P.139") and (
-            code in ("P.136", "P.138", "P.139") and
-            cls_code in ("P.136", "P.138", "P.139") and cls_score >= 0.45
+        elif (
+            face.symbol in ("P.138", "P.139")
+            and cls_code in ("P.136", "P.138", "P.139")
+            and (
+                cls_score >= 0.45
+                or (
+                    cls_code == face.symbol
+                    and face.shape == "red_ring"
+                    and cls_score >= 0.35
+                    and cls_margin > 0.0
+                    and str((matcher_res or {}).get("best_code") or "") == face.symbol
+                    and float(((matcher_res or {}).get("scores") or {}).get(face.symbol, 0.0) or 0.0)
+                    >= max(
+                        0.50,
+                        float(((matcher_res or {}).get("scores") or {}).get(cls_code, 0.0) or 0.0),
+                    )
+                )
+            )
         ):
+            # Use the pre-overwrite shape/classifier evidence, not the code
+            # after an icon/matcher verifier may have replaced it.  On small
+            # crops the arrow-family classifier scores are compressed (all
+            # P.136/P.138/P.139 compete); require exact symbol == classifier
+            # top-1 + red ring + matcher top confirmation instead of comparing
+            # raw scores across branches.
+            face_code = face.symbol
+        elif matcher_symbol_consensus:
+            # Same small-crop arrow-family arbitration when matcher/index
+            # already replaced the classifier top-1 (e.g. P.106a -> P.139) but
+            # the visible arrow symbol is in classifier top-2 and matcher top.
+            face_code = face.symbol
+        elif (
+            face.symbol in ("R.308a", "R.308b", "R.301f")
+            and face.symbol == cls_code
+            and cls_score >= 0.45
+            and cls_margin >= 0.20
+        ):
+            # Independently verified blue-disc arrow/branch/bar symbol; this
+            # narrow branch does not lower the general 0.60 face gate.
+            face_code = cls_code
+        elif blue_disc_family_consensus:
+            # Structural face_evidence confirms the exact overpass branch
+            # (R.308a/R.308b/R.301f) while classifier detector/classifier
+            # votes place the crop in the same {R.301*, R.308*} family and the
+            # structural symbol is present among classifier top-5 candidates.
+            # This resolves within-family source disagreement on small crops
+            # without comparing raw scores across branches.
             face_code = face.symbol
         elif cls_score >= 0.60 and cls_margin >= 0.18 and face.supports(cls_code):
             # Geometry alone distinguishes a blue disc from a rectangular
@@ -1908,11 +4379,34 @@ class TrafficSignVisionEngine:
             }
         if face_code and (face_meta := resolve_yolo_label(face_code)):
             if code != face_code:
+                old_code = str(code) if code else None
                 code, meta = face_code, face_meta
                 bits.append("face_check")
                 number_value = None
+                trace_event(
+                    "face_check",
+                    **{
+                        "from": old_code,
+                        "to": code,
+                        "shape": face.shape,
+                        "symbol": face.symbol,
+                        "cls_code": cls_code,
+                        "cls_score": round(float(cls_score), 4),
+                    },
+                )
             elif fallback:
                 bits.append("face_check")
+                trace_event(
+                    "face_check_confirmed",
+                    **{
+                        "from": code,
+                        "to": code,
+                        "shape": face.shape,
+                        "symbol": face.symbol,
+                        "cls_code": cls_code,
+                        "cls_score": round(float(cls_score), 4),
+                    },
+                )
 
         # Tam giác vàng rỗng ruột: không đủ căn cứ gán bất kỳ biển cảnh báo nào.
         # Ngoại lệ: YOLO tầng 1 đã bắt được một biển cảnh báo cụ thể khác W.247
@@ -1964,6 +4458,15 @@ class TrafficSignVisionEngine:
         core_yellow = color_profile["core_yellow"]
         core_white = color_profile["core_white"]
         core_dark = color_profile["core_dark"]
+        stripe_cls_support = any(
+            str(item.get("code")) == "IE.465"
+            and float(item.get("score", 0.0)) >= 0.30
+            for item in (cls_best or {}).get("top", [])
+        )
+        stripe_detector_support = bool(
+            str(yolo_code or "") == "IE.465"
+            or (str(yolo_code or "") == "DP.135" and yolo_conf >= 0.70)
+        )
         stripe_like = bool(
             code != "IE.465"
             and meta.get("category") != "warning"
@@ -1972,6 +4475,7 @@ class TrafficSignVisionEngine:
             and core_red < 0.05
             and core_blue < 0.05
             and aspect_g < 0.98
+            and (stripe_cls_support or stripe_detector_support)
         )
         green_guide_like = bool(
             not str(code).startswith("IE.")
@@ -2008,20 +4512,56 @@ class TrafficSignVisionEngine:
                 if candidate.startswith("IE.") and float(item.get("score", 0.0)) > best_ie_score:
                     best_ie = candidate
                     best_ie_score = float(item.get("score", 0.0))
-            if best_ie in ("IE.450", "IE.454") and best_ie_score >= 0.50:
-                code = best_ie
+            cls_ie_supported = self._green_guide_classifier_supported(
+                yolo_code, cls_code, cls_best, require_cls=green_guide_require_cls
+            )
+            if green_guide_require_cls and not cls_ie_supported:
+                # Do not invent IE.451 from green colour alone (tree/board/banner
+                # negatives under v8).  Let the normal colour gate and original
+                # detector/classifier decision handle the proposal instead.
+                if debug is not None:
+                    debug["green_guide_suppressed"] = {
+                        "reason": "no_ie_classifier_support",
+                        "yolo_code": yolo_code,
+                        "yolo_conf": round(float(yolo_conf), 4),
+                        "cls_code": cls_code,
+                        "cls_score": round(float(cls_score), 4),
+                        "best_ie": best_ie,
+                        "best_ie_score": round(float(best_ie_score), 4),
+                    }
+                    trace_event(
+                        "green_guide_suppressed",
+                        reason="no_ie_classifier_support",
+                        yolo_code=yolo_code,
+                        yolo_conf=round(float(yolo_conf), 4),
+                        cls_code=cls_code,
+                        cls_score=round(float(cls_score), 4),
+                        best_ie=best_ie,
+                        best_ie_score=round(float(best_ie_score), 4),
+                    )
             else:
-                code = "IE.451"
-            meta = resolve_yolo_label(code) or meta
-            bits.append("green_guide_rule")
+                if best_ie in ("IE.450", "IE.454") and best_ie_score >= 0.50:
+                    code = best_ie
+                else:
+                    code = "IE.451"
+                meta = resolve_yolo_label(code) or meta
+                bits.append("green_guide_rule")
+                cls_support = 0.0
+                for item in (cls_best or {}).get("top", []):
+                    if str(item.get("code")) == code:
+                        cls_support = float(item.get("score", 0.0))
+                        break
+                rule_score = max(cls_support, min(0.75, 0.45 + 0.5 * core_green))
+        # Quy tắc nền xanh dương có chữ trắng: I.452/I.463a/I.440 dễ bị classifier
+        # nhầm với I.419a/I.444. Dùng top-5 + OCR "CẦU" để chọn đúng mã.
+        if blue_guide_like and str(code).startswith(("I.440", "I.452", "I.463a")):
+            bits.append("blue_guide_rule")
             cls_support = 0.0
             for item in (cls_best or {}).get("top", []):
                 if str(item.get("code")) == code:
                     cls_support = float(item.get("score", 0.0))
                     break
-            rule_score = max(cls_support, min(0.75, 0.45 + 0.5 * core_green))
-        # Quy tắc nền xanh dương có chữ trắng: I.452/I.463a/I.440 dễ bị classifier
-        # nhầm với I.419a/I.444. Dùng top-5 + OCR "CẦU" để chọn đúng mã.
+            rule_score = max(cls_support, min(0.75, 0.45 + 0.5 * core_blue))
         if (
             blue_guide_like
             and not str(code).startswith(("I.440", "I.452", "I.463a"))
@@ -2030,7 +4570,7 @@ class TrafficSignVisionEngine:
                 str(item.get("code"))
                 for item in (cls_best or {}).get("top", [])
                 if str(item.get("code")) in ("I.440", "I.452", "I.463a")
-                and float(item.get("score", 0.0)) >= 0.20
+                and float(item.get("score", 0.0)) >= 0.15
             }
             if strong_guide_candidates:
                 place_text = ""
@@ -2095,6 +4635,8 @@ class TrafficSignVisionEngine:
                     source_min_side=source_min_side,
                     inner_bgr=inner_crop,
                     dropped_background=dropped_background,
+                    allow_concordant_review=concordant_review_gate,
+                    allow_edge_clipped_review=edge_clipped_review_gate,
                 )
             if debug is not None:
                 debug["color_gate"] = gate
@@ -2112,6 +4654,10 @@ class TrafficSignVisionEngine:
                 bits.append("small_sign_rescue")
             if gate.get("reason") == "prohibitory_red_cls_evidence":
                 bits.append("color_gate_review")
+            if gate.get("reason") == "concordant_review_gate":
+                bits.append("concordant_review_gate")
+            if gate.get("reason") == "edge_clipped_review_gate":
+                bits.append("edge_clipped_review_gate")
         elif debug is not None:
             debug["color_gate"] = {
                 "accepted": True,
@@ -2160,6 +4706,7 @@ class TrafficSignVisionEngine:
                 }
                 bits.append("ocr_place")
 
+        fallback_classifier_only_review = False
         if fallback:
             ch, cw = crop.shape[:2]
             crop_aspect = cw / float(max(1, ch))
@@ -2183,18 +4730,49 @@ class TrafficSignVisionEngine:
                 )
             )
             template_support = matcher_ok or verifier_ok
+            auxiliary_family = bool(code and str(code).startswith("S."))
+            aux_text = str((number_value or {}).get("text") or "").strip()
+            aux_ocr_evidence = bool(aux_text)
+            aux_evidence = bool(template_support or aux_ocr_evidence or "ocr_place" in bits)
+            if auxiliary_family and not yolo_present and not aux_evidence:
+                trace_event(
+                    "fallback_auxiliary_rejected",
+                    code=code,
+                    reason="fallback_auxiliary_without_primary_sign",
+                    has_primary=False,
+                    has_ocr_evidence=False,
+                    template_support=bool(template_support),
+                )
+                return reject("fallback_auxiliary_without_primary_sign")
             if fallback_require_verifier and not template_support:
                 # White auxiliary plates (S.508a/b time plates, I.449 name
                 # plates) often have no red/blue template match.  Keep them
-                # only when the classifier is strong; other fallback boxes
-                # still require a template/verifier hit.
+                # only when the classifier is strong AND (for auxiliary S.*)
+                # valid OCR/text evidence exists; never let a lone background
+                # proposal bypass the verifier gate.
                 auxiliary_plate = bool(
-                    str(code).startswith("S.")
+                    auxiliary_family
                     and cls_score >= 0.80
                     and cls_margin >= 0.20
+                    and aux_evidence
                 )
                 if not auxiliary_plate:
                     return reject("fallback_no_verifier")
+            else:
+                auxiliary_plate = bool(auxiliary_family and aux_evidence)
+            if not template_support:
+                # No YOLO box on this fallback proposal and no independent
+                # template/verifier confirmation: always review-only, never
+                # voice/alert verified.
+                fallback_classifier_only_review = True
+                trace_event(
+                    "fallback_classifier_only",
+                    code=code,
+                    auxiliary_plate=bool(auxiliary_plate),
+                    yolo_present=bool(yolo_present),
+                    aux_ocr_evidence=bool(aux_ocr_evidence),
+                    template_support=False,
+                )
             only_cls_source = not template_support and not yolo_present
             if only_cls_source:
                 # No YOLO box, no template matcher and no verifier: the box may
@@ -2218,19 +4796,72 @@ class TrafficSignVisionEngine:
             if cls_best is not None and cls_score < 0.40 and matcher_res is None:
                 return reject("fallback_cls_low")
 
+        # Weak multiscale-only proposal whose detector code contradicts an
+        # overwhelming classifier (different code/group): reject the ambiguous
+        # box instead of emitting a known-bad weak YOLO label.  Never trigger
+        # when a base proposal exists, confidence is sufficient, the verifier
+        # confirms the YOLO code, or a safe override rescued another code.
+        verifier_confirms_yolo = bool(
+            yolo_code is not None
+            and any(str(p.get("code")) == str(yolo_code) for p in verifier_probes)
+        )
+        if (
+            not fallback
+            and resolved_proposal_source == "multiscale"
+            and not bool(proposal_has_base_match)
+            and yolo_code is not None
+            and str(code) == str(yolo_code)
+            and float(yolo_conf) < 0.55
+            and cls_best is not None
+            and cls_code
+            and str(cls_code) != str(yolo_code)
+            and float(cls_score) >= 0.90
+            and float(cls_margin) >= 0.50
+            and not verifier_confirms_yolo
+        ):
+            conflict_detail = {
+                "proposal_source": resolved_proposal_source,
+                "proposal_has_base_match": bool(proposal_has_base_match),
+                "yolo_code": str(yolo_code),
+                "yolo_conf": round(float(yolo_conf), 4),
+                "cls_code": str(cls_code),
+                "cls_score": round(float(cls_score), 4),
+                "cls_margin": round(float(cls_margin), 4),
+                "safe_override_reason": safe_override_reason,
+                "verifier_confirms_yolo": bool(verifier_confirms_yolo),
+                "reason": "multiscale_weak_classifier_conflict",
+            }
+            trace_event("multiscale_weak_proposal_rejected", **conflict_detail)
+            if debug is not None:
+                debug["safe_override_reason"] = safe_override_reason
+                debug["multiscale_conflict"] = dict(conflict_detail)
+            return reject("multiscale_weak_classifier_conflict")
+
         # Determine which branch supplied the final code and keep confidence
         # tied to that branch's own evidence.  Never lift a rule/verifier change
         # to a high score via a 0.60 floor.
         final_step = next(
-            (b for b in reversed(bits) if b not in ("color_gate_review", "empty_core_review")),
+            (
+                b for b in reversed(bits)
+                if b not in (
+                    "color_gate_review", "empty_core_review",
+                    "concordant_review_gate", "edge_clipped_review_gate",
+                )
+            ),
             "",
         )
         cls_supports_final = bool(cls_best and cls_code == code)
+        postprocess_missing_evidence = False
         if final_step == "face_check":
             code_source = "face_check"
             evidence_score = float((matcher_res or {}).get("scores", {}).get(code, 0.0))
             if cls_supports_final:
                 evidence_score = cls_score
+            elif isinstance(cls_best, dict):
+                for item in (cls_best.get("top") or [])[:5]:
+                    if str(item.get("code") or "") == str(code):
+                        evidence_score = max(evidence_score, float(item.get("score") or 0.0))
+                        break
         elif final_step == "small_sign_rescue":
             code_source = "small_sign_rescue"
             evidence_score = cls_score if cls_supports_final else yolo_conf
@@ -2249,35 +4880,249 @@ class TrafficSignVisionEngine:
         elif final_step in ("icon_verifier", "warning_verifier", "prohibitory_verifier"):
             code_source = "verifier"
             evidence_score = verifier_score
+            verifier_agrees_final = any(
+                str(p.get("code")) == str(code)
+                and str(p.get("verifier")) in (
+                    "icon_verifier", "warning_verifier", "prohibitory_verifier",
+                )
+                for p in verifier_probes
+            )
+            raw_classifier_strong = bool(
+                raw_cls is not None
+                and str(raw_cls.get("code") or "") == str(code)
+                and float(raw_cls.get("score", 0.0) or 0.0) >= 0.90
+                and float(raw_cls.get("margin", 0.0) or 0.0) >= 0.50
+                and cls_supports_final
+                and float(cls_score) >= 0.90
+                and float(cls_margin) >= 0.50
+            )
+            if verifier_agrees_final and raw_classifier_strong:
+                # Verifier and raw classifier independently agree on the final
+                # code with very strong combined evidence (a low template
+                # similarity alone does not make the confirmation weak).
+                evidence_score = max(float(evidence_score), float(cls_score))
+        elif final_step == "sign_symbol_refiner":
+            code_source = "sign_symbol_refiner"
+            evidence_score = float(symbol_refiner_score)
+        elif "concordant_review_gate" in bits:
+            code_source = "concordant_review_gate"
+            evidence_score = cls_score if cls_supports_final else yolo_conf
+        elif "edge_clipped_review_gate" in bits:
+            code_source = "edge_clipped_review_gate"
+            evidence_score = cls_score if cls_supports_final else yolo_conf
         elif bits:
             code_source = "postprocess"
             evidence_score = float((number_value or {}).get("confidence") or 0.0)
+            if evidence_score <= 0.0:
+                evidence_score = max(
+                    float(yolo_conf) if code == yolo_code else 0.0,
+                    float(cls_score) if cls_supports_final else 0.0,
+                    float(verifier_score) if verifier_score > 0 else 0.0,
+                    float(matcher_res["best_score"])
+                    if (matcher_res and matcher_res.get("best_code") == code) else 0.0,
+                )
+            if evidence_score <= 0.0:
+                postprocess_missing_evidence = True
         else:
             code_source = "yolo" if yolo_code else "classifier"
             evidence_score = yolo_conf if yolo_code else cls_score
 
         confidence = max(evidence_score, yolo_conf if code == yolo_code else 0.0,
                          cls_score if cls_supports_final else 0.0)
+        if confidence <= 0.0:
+            # An accepted post-process branch with no calibrated score must
+            # stay review-only, but never surface a meaningless 0.0 confidence.
+            confidence = 0.01
         confidence = float(min(0.99, max(0.0, confidence)))
 
+        # Fix 08: validate the numeric value/unit contract before deciding
+        # verified/review.  Detection/family score and value evidence stay
+        # separate; a code-derived value (source=code) is never independent.
+        value_spec = self._code_value_meta(code)
+        num_dict = number_value if isinstance(number_value, dict) else {}
+        value_num = str(num_dict.get("value") or "").strip()
+        value_text_candidate = str(num_dict.get("text") or "").strip()
+        value_unit = str(
+            num_dict.get("unit") or num_dict.get("suffix") or self._value_unit_for_code(code)
+        ).strip()
+        value_source = str(num_dict.get("source") or "")
+        value_conf = float(num_dict.get("confidence") or 0.0)
+        if value_source == "code":
+            value_conf = 0.0
+            num_dict["confidence"] = 0.0
+            num_dict["independent"] = False
+        if num_dict.get("conflict"):
+            value_conflict_flag = True
+        if value_spec.get("requires_value"):
+            if not num_dict or not value_num or not value_text_candidate:
+                value_missing_flag = True
+            if value_spec.get("specific"):
+                expected_text = str(value_spec.get("value_text") or "")
+                expected_unit = str(value_spec.get("unit") or "")
+                if expected_text and value_text_candidate:
+                    if value_text_candidate.replace(" ", "").lower() != expected_text.replace(" ", "").lower():
+                        value_conflict_flag = True
+                if expected_unit and value_unit and value_unit != expected_unit:
+                    value_conflict_flag = True
+                if expected_unit and not value_unit:
+                    value_missing_flag = True
+            else:
+                expected_unit = str(value_spec.get("unit") or "")
+                if expected_unit and value_unit != expected_unit:
+                    value_conflict_flag = True
+        if value_conflict_flag:
+            value_missing_flag = False
+        value_evidence = {
+            "source": value_source,
+            "confidence": round(value_conf, 4),
+            "independent": bool(num_dict.get("independent", False)) and value_source != "code",
+            "derived_from_code": value_source == "code" or bool(num_dict.get("derived_from_code")),
+            "conflict": bool(value_conflict_flag),
+            "missing": bool(value_missing_flag),
+            "value": value_num,
+            "unit": value_unit,
+            "votes": list(num_dict.get("votes") or []),
+            "rejection_reasons": list(num_dict.get("rejection_reasons") or []),
+            "code": str(code),
+            "family_requires_value": bool(value_spec.get("requires_value")),
+            "value_specific_code": bool(value_spec.get("specific")),
+        }
+        if value_conflict_flag or value_missing_flag:
+            trace_event(
+                "value_validation",
+                **{
+                    "code": str(code),
+                    "conflict": bool(value_conflict_flag),
+                    "missing": bool(value_missing_flag),
+                    "source": value_source,
+                    "confidence": round(value_conf, 4),
+                    "reason": "value_conflict" if value_conflict_flag else "value_missing",
+                },
+            )
+            if debug is not None:
+                debug["value_evidence"] = dict(value_evidence)
+                if value_conflict_flag:
+                    debug["value_review_reason"] = "value_conflict"
+                elif value_missing_flag:
+                    debug["value_review_reason"] = "value_missing"
+
         unresolved_branch = branch_reason == "seg_not_decisive"
+        cls_family_only_support = bool(
+            cls_code in self.VALUE_REQUIRED_FAMILIES
+            and self._is_value_specific(code)
+            and self._value_base(cls_code) == self._value_base(code)
+        )
         conflict = bool(
             cls_code
             and not cls_supports_final
+            and not cls_family_only_support
             and cls_score >= 0.70
             and cls_margin >= 0.20
+        )
+        weak_yolo_classifier_support = bool(
+            code_source == "yolo"
+            and yolo_code is not None
+            and code == yolo_code
+            and float(yolo_conf) < 0.85
+            and (
+                cls_best is None
+                or not cls_supports_final
+                or float(cls_score) < 0.55
+            )
+            and not any(
+                bit in bits
+                for bit in (
+                    "icon_verifier", "warning_verifier", "stop_verifier",
+                    "prohibitory_verifier", "face_check", "matcher",
+                )
+            )
+        )
+        postprocess_low_evidence = bool(
+            symbol_refiner_low_evidence or postprocess_missing_evidence
         )
         shape_family_override = bool(
             final_step == "face_check" and not face.symbol
             and yolo_code and str(yolo_code) != str(code) and yolo_conf >= 0.80
         )
+        # Stage 3.3 round-2 quick-set FP safeguard: circular prohibitory /
+        # mandatory signs should not be verified from an extremely elongated
+        # box unless independent face/verifier structure confirms the circle.
+        circle_aspect_review = False
+        circle_aspect_value = 0.0
+        if (
+            circle_aspect_guard
+            and not fallback
+            and meta is not None
+            and str(meta.get("geometry") or "") == "circle"
+            and str(meta.get("category") or "") in ("prohibitory", "mandatory")
+            and not touches_edge
+        ):
+            ch, cw = crop.shape[:2]
+            circle_aspect_value = cw / float(max(1, ch))
+            if circle_aspect_value > 1.80 or circle_aspect_value < 0.55:
+                circle_confirmed = bool(
+                    (face_code and str(face_code) == str(code))
+                    or (face.symbol and str(face.symbol) == str(code))
+                    or (
+                        face.shape in ("red_ring", "blue_disc")
+                        and face.supports(str(code))
+                    )
+                    or any(
+                        str(p.get("code") or "") == str(code)
+                        and str(p.get("verifier") or "") in (
+                            "icon_verifier", "warning_verifier",
+                            "stop_verifier", "prohibitory_verifier",
+                        )
+                        and float(p.get("score") or 0.0)
+                        >= (0.35 if p.get("verifier") == "icon_verifier" else 0.55)
+                        for p in verifier_probes
+                    )
+                )
+                circle_aspect_review = not circle_confirmed
+        if debug is not None and circle_aspect_guard:
+            debug["circle_aspect_guard"] = {
+                "active": bool(circle_aspect_review),
+                "crop_aspect": round(float(circle_aspect_value), 4),
+                "category": str((meta or {}).get("category") or ""),
+                "geometry": str((meta or {}).get("geometry") or ""),
+            }
         rescue_review = "small_sign_rescue" in bits
+        bg_objection_active = bool(background_objection and not stop_independent_confirmed)
+        branch_resolved_by_verifier = bool(
+            unresolved_branch
+            and code_source in ("stop_verifier", "verifier")
+            and float(evidence_score) >= 0.85
+            and not bg_objection_active
+            and not conflict
+            and "empty_core_review" not in bits
+            and "color_gate_review" not in bits
+            and not rescue_review
+        )
+        unresolved_branch_remaining = bool(unresolved_branch and not branch_resolved_by_verifier)
+        if branch_resolved_by_verifier:
+            trace_event(
+                "branch_resolved_by_verifier",
+                code=code,
+                code_source=code_source,
+                evidence_score=round(float(evidence_score), 4),
+                confidence=round(float(confidence), 4),
+            )
         needs_review = bool(
             confidence < max(0.55, review_conf) or conflict or shape_family_override
+            or circle_aspect_review
             or rescue_review
+            or bg_objection_active
+            or weak_yolo_classifier_support
+            or postprocess_low_evidence
+            or fallback_classifier_only_review
             or "empty_core_review" in bits
             or "color_gate_review" in bits
-            or unresolved_branch
+            or "concordant_review_gate" in bits
+            or "edge_clipped_review_gate" in bits
+            or unresolved_branch_remaining
+            or symbol_conflict_unresolved
+            or value_conflict_flag
+            or value_missing_flag
             or (
                 code_source == "guide_rule"
                 and not (cls_supports_final and cls_score >= 0.75)
@@ -2287,15 +5132,39 @@ class TrafficSignVisionEngine:
         review_reason = ""
         if rescue_review:
             review_reason = "small_sign_rescue"
+        elif bg_objection_active:
+            review_reason = (
+                "classifier_background_stop_uncertain"
+                if stop_bg_uncertain
+                else "classifier_background_objection"
+            )
+        elif fallback_classifier_only_review:
+            review_reason = "fallback_classifier_only"
+        elif symbol_conflict_unresolved:
+            review_reason = "symbol_conflict_p130_p131a"
+        elif value_conflict_flag:
+            review_reason = "value_conflict"
+        elif value_missing_flag:
+            review_reason = "value_missing"
         elif conflict:
             review_reason = "classifier_disagrees"
+        elif weak_yolo_classifier_support:
+            review_reason = "classifier_weak_support"
+        elif postprocess_low_evidence:
+            review_reason = "postprocess_low_evidence"
         elif "empty_core_review" in bits:
             review_reason = "empty_warning_core"
         elif "color_gate_review" in bits:
             review_reason = "colour_gate_review"
+        elif "concordant_review_gate" in bits:
+            review_reason = "concordant_review_gate"
+        elif "edge_clipped_review_gate" in bits:
+            review_reason = "colour_gate_review"
         elif shape_family_override:
             review_reason = "source_disagreement"
-        elif unresolved_branch:
+        elif circle_aspect_review:
+            review_reason = "circle_aspect_review"
+        elif unresolved_branch_remaining:
             review_reason = "raw_and_segmentation_disagree"
         elif code_source == "guide_rule" and not cls_supports_final:
             review_reason = "colour_rule_without_classifier_support"
@@ -2303,8 +5172,220 @@ class TrafficSignVisionEngine:
             review_reason = "low_confidence"
         elif confidence < max(0.55, review_conf):
             review_reason = "low_confidence"
-        verified = bool(confidence >= 0.55 and not needs_review)
+        # Stage 3.3 Low-Confidence Proposal Confirmation Gate.  When enabled,
+        # YOLO proposals below 0.40 must be confirmed by a clear non-background
+        # cls_v9 result (colour + structure passed) or by strong independent
+        # structural/verifier evidence.  Surviving low-confidence proposals
+        # are never auto-verified: verified=True requires strong consensus.
+        low_conf_gate_applied = bool(
+            low_conf_cls_gate
+            and not fallback
+            and yolo_code is not None
+            and float(yolo_conf) < 0.40
+        )
+        low_conf_strong_consensus = False
+        if low_conf_gate_applied:
+            cls_code_norm = str(cls_code or "").strip()
+            cls_is_background = bool(
+                dropped_background or cls_code_norm.lower() == "background"
+            )
+            cls_present_non_bg = bool(cls_code_norm and not cls_is_background)
+            crop_structure_ok = bool(self._crop_has_sign_structure(crop))
+            # Reaching this point means the colour/geometry gate accepted the
+            # crop (or was explicitly skipped for an exempt code/guide rule).
+            color_gate_ok = True
+            same_family = bool(
+                self._gate_codes_same_family(cls_code_norm, str(yolo_code or ""))
+            )
+            cls_threshold = 0.45 if same_family else 0.55
+            cond_cls_support = bool(
+                cls_present_non_bg
+                and not bg_objection_active
+                and float(cls_score) >= cls_threshold
+                and color_gate_ok
+                and crop_structure_ok
+            )
+            face_confirm_ok = bool(
+                (face_code and str(face_code) == str(code))
+                or (face.symbol and str(face.symbol) == str(code))
+                or (
+                    face.shape in ("blue_disc", "blue_panel", "warning", "inverted_triangle")
+                    and face.supports(str(code))
+                )
+            )
+            structural_codes: set[str] = set()
+            if face_confirm_ok:
+                structural_codes.add(str(code))
+            for probe in verifier_probes:
+                vname = str(probe.get("verifier") or "")
+                vcode = str(probe.get("code") or "")
+                vscore = float(probe.get("score") or 0.0)
+                vmargin = (
+                    float(probe.get("margin") or 0.0)
+                    if probe.get("margin") is not None
+                    else 0.0
+                )
+                if vname == "stop_verifier":
+                    stop_ok = bool(
+                        vcode == "R.122"
+                        and str(code) == "R.122"
+                        and (
+                            (
+                                stop_probe is not None
+                                and str(stop_probe.get("code") or "") == "R.122"
+                                and float(stop_probe.get("score", 0.0) or 0.0) >= 0.70
+                                and float(stop_probe.get("redfill", 0.0) or 0.0) >= 0.55
+                            )
+                            or vscore >= 0.85
+                        )
+                    )
+                    if stop_ok:
+                        structural_codes.add("R.122")
+                elif vname == "warning_verifier":
+                    if vscore >= 0.55 and vmargin >= 0.05 and vcode == str(code):
+                        structural_codes.add(vcode)
+                elif vname == "icon_verifier":
+                    if vscore >= 0.35 and vmargin >= 0.06 and vcode == str(code):
+                        structural_codes.add(vcode)
+            verifier_confirm_ok = bool(str(code) and str(code) in structural_codes)
+            combined_structural_ok = bool(face_confirm_ok or verifier_confirm_ok)
+            cond_structural = bool(combined_structural_ok and not cls_is_background)
+            confirmed = bool(cond_cls_support or cond_structural)
+            if not confirmed:
+                low_conf_gate_diag = {
+                    "applied": True,
+                    "yolo_code": str(yolo_code),
+                    "yolo_conf": round(float(yolo_conf), 4),
+                    "cls_code": cls_code_norm,
+                    "cls_score": round(float(cls_score), 4),
+                    "cls_margin": round(float(cls_margin), 4),
+                    "classifier_background": bool(cls_is_background),
+                    "background_objection_active": bool(bg_objection_active),
+                    "same_family": bool(same_family),
+                    "cls_threshold": float(cls_threshold),
+                    "crop_structure_ok": bool(crop_structure_ok),
+                    "color_gate_ok": bool(color_gate_ok),
+                    "cond_cls_support": bool(cond_cls_support),
+                    "cond_structural": bool(cond_structural),
+                    "face_confirm_ok": bool(face_confirm_ok),
+                    "verifier_confirm_ok": bool(verifier_confirm_ok),
+                    "confirmed": False,
+                    "confirm_path": "",
+                    "strong_consensus": False,
+                    "reject_reason": "low_conf_yolo_unconfirmed",
+                }
+                trace_event(
+                    "low_conf_yolo_rejected",
+                    yolo_code=str(yolo_code),
+                    yolo_conf=round(float(yolo_conf), 4),
+                    cls_code=cls_code_norm,
+                    cls_score=round(float(cls_score), 4),
+                    cls_margin=round(float(cls_margin), 4),
+                    cls_threshold=float(cls_threshold),
+                    cond_cls_support=bool(cond_cls_support),
+                    cond_structural=bool(cond_structural),
+                    reason="low_conf_yolo_unconfirmed",
+                )
+                if debug is not None:
+                    debug["low_conf_cls_gate"] = low_conf_gate_diag
+                return reject("low_conf_yolo_unconfirmed")
+            confirm_path = "cls_support" if cond_cls_support else "structural"
+            # Conservative verified rule for low-confidence YOLO proposals.
+            yolo_cls_consensus = bool(
+                str(yolo_code or "") == str(cls_code_norm)
+                and str(code) == str(yolo_code or "")
+            )
+            structural_consensus = bool(
+                combined_structural_ok
+                and (
+                    str(code) == str(yolo_code or "")
+                    or str(code) == str(cls_code_norm)
+                )
+            )
+            value_consensus = bool(
+                isinstance(number_value, dict)
+                and not value_conflict_flag
+                and number_value.get("independent") is True
+                and str(number_value.get("code") or code) == str(code)
+                and float(number_value.get("confidence") or 0.0) >= 0.50
+                and (
+                    str(code) == str(yolo_code or "")
+                    or str(code) == str(cls_code_norm)
+                )
+            )
+            low_conf_strong_consensus = bool(
+                cls_present_non_bg
+                and float(cls_score) >= 0.85
+                and float(cls_margin) >= 0.50
+                and (yolo_cls_consensus or structural_consensus or value_consensus)
+                and not touches_edge
+                and not bg_objection_active
+                and not value_conflict_flag
+            )
+            low_conf_gate_diag = {
+                "applied": True,
+                "yolo_code": str(yolo_code),
+                "yolo_conf": round(float(yolo_conf), 4),
+                "cls_code": cls_code_norm,
+                "cls_score": round(float(cls_score), 4),
+                "cls_margin": round(float(cls_margin), 4),
+                "classifier_background": False,
+                "background_objection_active": bool(bg_objection_active),
+                "same_family": bool(same_family),
+                "cls_threshold": float(cls_threshold),
+                "crop_structure_ok": bool(crop_structure_ok),
+                "color_gate_ok": bool(color_gate_ok),
+                "cond_cls_support": bool(cond_cls_support),
+                "cond_structural": bool(cond_structural),
+                "face_confirm_ok": bool(face_confirm_ok),
+                "verifier_confirm_ok": bool(verifier_confirm_ok),
+                "confirmed": True,
+                "confirm_path": confirm_path,
+                "yolo_cls_consensus": bool(yolo_cls_consensus),
+                "structural_consensus": bool(structural_consensus),
+                "value_consensus": bool(value_consensus),
+                "touches_edge": bool(touches_edge),
+                "value_conflict": bool(value_conflict_flag),
+                "strong_consensus": bool(low_conf_strong_consensus),
+            }
+            trace_event(
+                "low_conf_yolo_confirmed",
+                yolo_code=str(yolo_code),
+                yolo_conf=round(float(yolo_conf), 4),
+                cls_code=cls_code_norm,
+                cls_score=round(float(cls_score), 4),
+                cls_margin=round(float(cls_margin), 4),
+                path=confirm_path,
+                strong_consensus=bool(low_conf_strong_consensus),
+            )
+            if not low_conf_strong_consensus:
+                needs_review = True
+                review_reason = "low_yolo_conf_review"
+                low_conf_gate_diag["review_reason"] = "low_yolo_conf_review"
+                trace_event(
+                    "low_yolo_conf_review",
+                    yolo_code=str(yolo_code),
+                    yolo_conf=round(float(yolo_conf), 4),
+                    cls_code=cls_code_norm,
+                    cls_score=round(float(cls_score), 4),
+                    cls_margin=round(float(cls_margin), 4),
+                    review_reason="low_yolo_conf_review",
+                )
+            if debug is not None:
+                debug["low_conf_cls_gate"] = low_conf_gate_diag
+        verified = bool(confidence >= 0.55 and not needs_review and not bg_objection_active)
+        if low_conf_gate_applied and not low_conf_strong_consensus:
+            verified = False
         if debug is not None:
+            debug["decision_chain"] = list(debug.get("trace") or [])
+            if isinstance(debug.get("code_scores"), dict):
+                debug["code_scores"]["final"] = {
+                    "code": code,
+                    "confidence": round(float(confidence), 4),
+                    "evidence_score": round(float(evidence_score), 4),
+                    "code_source": code_source,
+                    "bits": list(bits),
+                }
             debug.update({
                 "code_source": code_source,
                 "evidence_score": round(float(evidence_score), 4),
@@ -2313,9 +5394,17 @@ class TrafficSignVisionEngine:
                 "needs_review": needs_review,
                 "review_reason": review_reason,
                 "bits": list(bits),
+                "branch_resolved_by_verifier": bool(branch_resolved_by_verifier),
+                "unresolved_branch_remaining": bool(unresolved_branch_remaining),
+                "value_evidence": dict(value_evidence),
+                "value_conflict": bool(value_conflict_flag),
+                "value_missing": bool(value_missing_flag),
+                "symbol_conflict_unresolved": bool(symbol_conflict_unresolved),
                 "status": "accepted",
             })
 
+        if debug is not None:
+            debug["value_read"] = dict(number_value) if isinstance(number_value, dict) else None
         value = number_value if code and (
             code.startswith("P.127-")
             or code.startswith("R.306")
@@ -2324,6 +5413,14 @@ class TrafficSignVisionEngine:
             or code in PLACE_TEXT_CODES
             or code.startswith("S.508")
         ) else None
+        if isinstance(value, dict):
+            value = dict(value)
+            value.setdefault("unit", self._value_unit_for_code(code))
+            if value.get("source") == "code":
+                value["confidence"] = 0.0
+                value["independent"] = False
+                value["derived_from_code"] = True
+            value["value_evidence"] = {"conflict": bool(value_conflict_flag), "missing": bool(value_missing_flag)}
 
         return {
             "code": code,
@@ -2345,6 +5442,13 @@ class TrafficSignVisionEngine:
             "face_shape": face.shape,
             "face_symbol": face.symbol,
             "score_source": round(float(evidence_score), 4),
+            "classifier_objection": background_objection,
+            "background_objection_active": bg_objection_active,
+            "branch_resolved_by_verifier": bool(branch_resolved_by_verifier),
+            "value_conflict": bool(value_conflict_flag),
+            "value_missing": bool(value_missing_flag),
+            "symbol_conflict_unresolved": bool(symbol_conflict_unresolved),
+            "value_evidence": value_evidence,
         }
 
     def _run_yolo_detections(
@@ -2364,6 +5468,18 @@ class TrafficSignVisionEngine:
         code_override_mode: str = "current",
         refiner_min_side: int = 0,
         fast_stream: bool = False,
+        small_raw_pad: bool = False,
+        relative_classifier_crop: bool = False,
+        concordant_review_gate: bool = False,
+        green_guide_require_cls: bool = False,
+        edge_clipped_review_gate: bool = False,
+        tiling_min_side: int = 1000,
+        multiscale_conf: float | None = None,
+        tile_conf: float | None = None,
+        low_conf_cls_gate: bool = False,
+        circle_aspect_guard: bool = False,
+        content_bbox: list[int] | None = None,
+        letterbox_applied: bool = False,
         debug: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         if self.yolo_model is None:
@@ -2379,41 +5495,78 @@ class TrafficSignVisionEngine:
             bgr_img, conf_thresh, iou_thresh, imgsz, agnostic_nms,
             frame_size=(w, h), tag="base", min_box_side=min_box_side, debug=debug,
         )
+        base_boxes = [list(p["bbox"]) for p in proposals if p.get("tag") == "base"]
 
         if enable_multiscale:
             hi_imgsz = 960 if imgsz < 960 else (1280 if imgsz < 1280 else imgsz)
             if hi_imgsz > imgsz:
+                ms_conf_thresh = (
+                    float(multiscale_conf)
+                    if multiscale_conf is not None
+                    else max(0.22, conf_thresh * 0.92)
+                )
                 self._add_uncovered_proposals(
                     proposals,
                     self._predict_yolo_boxes(
-                        bgr_img, max(0.22, conf_thresh * 0.92), iou_thresh, hi_imgsz,
+                        bgr_img, ms_conf_thresh, iou_thresh, hi_imgsz,
                         agnostic_nms, frame_size=(w, h), tag="multiscale",
                         min_box_side=min_box_side, debug=debug,
                     ),
                     coverage_thresh=0.55,
                     debug=debug,
+                    prefer_higher_conf=bool(low_conf_cls_gate),
                 )
 
-        if enable_tiling and max(h, w) >= 1000:
-            tile_imgsz = min(800, max(640, imgsz))
-            tile_conf = max(0.22, conf_thresh * 0.80)
+        if enable_tiling and max(h, w) >= int(tiling_min_side):
+            # Stage 3.3 winning/default operating point keeps tile_imgsz=640.
+            # Explicit high-res legacy callers (e.g. the archive_c0_serving
+            # regression fixture passing yolo_imgsz=800) retain the historical
+            # tile scale cap so their frozen expectations are not regressed.
+            if int(imgsz) > 640:
+                tile_imgsz = min(800, max(640, int(imgsz)))
+            else:
+                tile_imgsz = 640
+            tile_conf_thresh = (
+                float(tile_conf)
+                if tile_conf is not None
+                else max(0.22, conf_thresh * 0.85)
+            )
             tile_props: list[dict[str, Any]] = []
             for x0, y0, x1, y1 in self._tile_windows(w, h, grid=2, overlap=0.18):
                 tile = bgr_img[y0:y1, x0:x1]
                 if tile.size == 0 or min(tile.shape[:2]) < 160:
                     continue
                 tile_props.extend(self._predict_yolo_boxes(
-                    tile, tile_conf, iou_thresh, tile_imgsz, agnostic_nms,
+                    tile, tile_conf_thresh, iou_thresh, tile_imgsz, agnostic_nms,
                     offset=(x0, y0), frame_size=(w, h), tag="tile",
                     min_box_side=min_box_side, debug=debug,
                 ))
-            self._add_uncovered_proposals(proposals, tile_props, coverage_thresh=0.45, debug=debug)
+            self._add_uncovered_proposals(
+                proposals, tile_props, coverage_thresh=0.45, debug=debug,
+                prefer_higher_conf=bool(low_conf_cls_gate),
+            )
 
         proposals = self._dedup_proposals(
             proposals, iou_thresh=0.45, debug=debug
         )[:32]
         out: list[dict[str, Any]] = []
         for prop in proposals:
+            proposal_source = str(prop.get("proposal_source") or prop.get("tag") or "base")
+            proposal_has_base_match = False
+            if proposal_source == "multiscale" and base_boxes:
+                pbox = prop["bbox"]
+                p_area = max(1.0, float((pbox[2] - pbox[0]) * (pbox[3] - pbox[1])))
+                for bbox in base_boxes:
+                    b_area = max(1.0, float((bbox[2] - bbox[0]) * (bbox[3] - bbox[1])))
+                    inter = max(0, min(pbox[2], bbox[2]) - max(pbox[0], bbox[0])) * max(
+                        0, min(pbox[3], bbox[3]) - max(pbox[1], bbox[1])
+                    )
+                    if (
+                        self._iou_xyxy(pbox, bbox) >= 0.45
+                        or inter / max(1.0, min(p_area, b_area)) >= 0.55
+                    ):
+                        proposal_has_base_match = True
+                        break
             x1, y1, x2, y2 = prop["bbox"]
             mapped = self._padded_box_from_source(source, prop["bbox"], (h, w), pad_ratio=0.08)
             source_h, source_w = source.shape[:2]
@@ -2427,12 +5580,16 @@ class TrafficSignVisionEngine:
             source_size_raw = [
                 round((bx2 - bx1) * sx, 2), round((by2 - by1) * sy, 2),
             ]
-            touches_edge = bool(
+            touches_canvas_edge = bool(
                 bx1 * sx <= 2.0
                 or by1 * sy <= 2.0
                 or bx2 * sx >= source_w - 2.0
                 or by2 * sy >= source_h - 2.0
             )
+            touches_content_edge = self._touches_content_edge(
+                prop["bbox"], content_bbox, letterbox_applied
+            )
+            touches_edge = bool(touches_canvas_edge or touches_content_edge)
             label_meta = resolve_yolo_label(prop["label"])
             yolo_code = label_meta["code"] if label_meta else None
             entry: dict[str, Any] | None = None
@@ -2440,7 +5597,10 @@ class TrafficSignVisionEngine:
                 entry = {
                     "source": "yolo",
                     "tag": prop.get("tag", "base"),
+                    "proposal_source": proposal_source,
+                    "proposal_has_base_match": bool(proposal_has_base_match),
                     "proposal_id": prop.get("proposal_id"),
+                    "model_class_id": int(prop.get("cls_id")) if prop.get("cls_id") is not None else -1,
                     "analysis": True,
                     "det_bbox": [int(x1), int(y1), int(x2), int(y2)],
                     "det_size_px": [int(bx2 - bx1), int(by2 - by1)],
@@ -2456,6 +5616,10 @@ class TrafficSignVisionEngine:
                     "yolo_conf": round(float(prop["conf"]), 4),
                     "source_min_side": source_side,
                     "touches_edge": touches_edge,
+                    "touches_canvas_edge": touches_canvas_edge,
+                    "touches_content_edge": touches_content_edge,
+                    "content_bbox": list(content_bbox) if content_bbox else None,
+                    "raw_classifier_crop_mode": "not_reached",
                     "status": "pending",
                 }
                 debug.append(entry)
@@ -2482,10 +5646,68 @@ class TrafficSignVisionEngine:
                 continue
             inner_crop = None
             exact = self._source_box_exact(source, prop["bbox"], (h, w))
+            if entry is not None:
+                entry["source_roi_box"] = list(exact[0]) if exact is not None else None
+                entry["source_roi_size_hw"] = (
+                    [int(exact[0][3] - exact[0][1]), int(exact[0][2] - exact[0][0])]
+                    if exact is not None else None
+                )
+            raw_classifier_crop = None
+            raw_classifier_box = None
+            raw_crop_created = False
+            raw_crop_actual = ""
+            raw_classifier_crop_mode_requested = self._raw_classifier_crop_mode(
+                relative_classifier_crop=relative_classifier_crop,
+                small_raw_pad=small_raw_pad,
+                source_min_side=source_side,
+                has_exact=exact is not None,
+            )
             if exact is not None:
                 ix1, iy1, ix2, iy2 = exact[0]
                 if ix2 > ix1 and iy2 > iy1:
                     inner_crop = source[iy1:iy2, ix1:ix2].copy()
+                if relative_classifier_crop:
+                    rel = self._relative_padded_classifier_crop(source, exact[0], pad_ratio=0.12)
+                    if rel is not None:
+                        raw_classifier_crop, raw_classifier_box = rel
+                        raw_crop_created = True
+                        raw_crop_actual = "relative_classifier_crop"
+                elif small_raw_pad and 9 <= source_side < 32:
+                    rel = self._relative_padded_raw_crop(source, exact[0])
+                    if rel is not None:
+                        raw_classifier_crop, raw_classifier_box = rel
+                        raw_crop_created = True
+                        raw_crop_actual = "small_raw_pad"
+            raw_classifier_crop_mode = self._actual_raw_classifier_crop_mode(
+                raw_crop_created=raw_crop_created,
+                raw_crop_mode=raw_crop_actual,
+                fallback=False,
+            )
+            if entry is not None:
+                entry["raw_classifier_crop_mode"] = raw_classifier_crop_mode
+                entry["raw_classifier_crop_mode_requested"] = raw_classifier_crop_mode_requested
+                entry["raw_classifier_crop_box"] = (
+                    list(raw_classifier_box)
+                    if raw_crop_created and raw_classifier_box is not None
+                    else (list(mapped[0]) if mapped else None)
+                )
+                if raw_crop_created and raw_classifier_crop is not None:
+                    entry["raw_classifier_padding"] = {
+                        "mode": (
+                            "relative_12pct_per_dim_min1"
+                            if raw_crop_actual == "relative_classifier_crop"
+                            else "relative_12pct_min1"
+                        ),
+                        "raw_classifier_crop_mode": raw_classifier_crop_mode,
+                        "source_min_side": source_side,
+                        "source_roi_box": list(exact[0]) if exact is not None else None,
+                        "source_roi_size_hw": (
+                            [int(exact[0][3] - exact[0][1]), int(exact[0][2] - exact[0][0])]
+                            if exact is not None else None
+                        ),
+                        "box": list(raw_classifier_box) if raw_classifier_box is not None else None,
+                        "crop_shape": list(raw_classifier_crop.shape[:2]),
+                    }
             analysis_debug = entry if entry is not None else None
             analysis = self._analyze_crop(
                 crop, yolo_code=yolo_code, yolo_conf=prop["conf"],
@@ -2499,6 +5721,15 @@ class TrafficSignVisionEngine:
                 source_min_side=source_side,
                 debug=analysis_debug,
                 inner_crop=inner_crop,
+                raw_classifier_crop=raw_classifier_crop,
+                raw_classifier_box=raw_classifier_box,
+                proposal_source=proposal_source,
+                proposal_has_base_match=bool(proposal_has_base_match),
+                concordant_review_gate=concordant_review_gate,
+                green_guide_require_cls=green_guide_require_cls,
+                edge_clipped_review_gate=edge_clipped_review_gate,
+                low_conf_cls_gate=low_conf_cls_gate,
+                circle_aspect_guard=circle_aspect_guard,
             )
             if entry is not None and analysis_debug is not None:
                 pre_code = entry.get("pre_gate_code")
@@ -2529,13 +5760,23 @@ class TrafficSignVisionEngine:
                 "review_reason": analysis.get("review_reason", ""),
                 "value_text": (analysis["value"] or {}).get("text", ""),
                 "value": (analysis["value"] or {}).get("value", ""),
+                "value_unit": (analysis["value"] or {}).get("unit", "") or self._value_unit_for_code(analysis["code"]),
+                "value_source": (analysis["value"] or {}).get("source", ""),
                 "value_confidence": (analysis["value"] or {}).get("confidence"),
+                "value_evidence": analysis.get("value_evidence") or {},
+                "value_conflict": bool(analysis.get("value_conflict", False)),
+                "value_missing": bool(analysis.get("value_missing", False)),
+                "symbol_conflict": bool(analysis.get("symbol_conflict_unresolved", False)),
                 "detection_reason": ",".join(analysis["bits"]),
                 "classifier_score": round(float(analysis["cls_score"]), 3),
                 "matcher_score": round(float(analysis["matcher_score"]), 3),
                 "code_source": analysis.get("code_source", ""),
                 "_proposal_id": prop.get("proposal_id"),
             }
+            if analysis.get("classifier_objection"):
+                extras["classifier_objection"] = analysis["classifier_objection"]
+            if analysis.get("background_objection_active"):
+                extras["background_objection_active"] = True
             source_engine = "YOLO + postprocess" if analysis["bits"] else "YOLO"
             det = self._make_detection(
                 analysis["code"], analysis["confidence"], prop["bbox"], (h, w),
@@ -2690,26 +5931,56 @@ class TrafficSignVisionEngine:
         box: list[int] | tuple[int, ...],
         frame_shape: tuple[int, int],
         existing_detections: list[dict[str, Any]],
+        board_grid: bool = False,
     ) -> tuple[bool, str]:
         """Keep fallback boxes on street scenes only with strong context support."""
         code = str(analysis.get("code") or "")
         bits = set(analysis.get("bits") or [])
-        if code.startswith("S.508"):
+        if board_grid and code and code != "background":
+            cls_code_bg = str(analysis.get("cls_code") or "")
+            cls_score_bg = float(analysis.get("cls_score") or 0.0)
+            cls_margin_bg = float(analysis.get("cls_margin") or 0.0)
+            if (
+                (cls_code_bg == code and cls_score_bg >= 0.80 and cls_margin_bg >= 0.30)
+                or bool(bits & {"face_check", "stop_verifier", "warning_verifier", "prohibitory_verifier", "icon_verifier", "matcher"})
+            ):
+                return True, ""
+        if code.startswith("S."):
             value = analysis.get("value") or {}
             plate_text = str(
                 value.get("text") or analysis.get("value_text") or ""
             ).strip()
-            valid_time = bool(re.search(r"\d{1,2}\s*[:hH]\s*\d{2}", plate_text))
             yolo_boxes = [
                 det.get("bbox_px")
                 for det in existing_detections
                 if det.get("bbox_px")
             ]
-            if not valid_time:
-                return False, "fallback_plate_without_valid_time"
-            if not yolo_boxes or self._plate_below_yolo(box, yolo_boxes):
+            if code.startswith("S.508"):
+                if not _valid_auxiliary_time_text(plate_text):
+                    return False, "fallback_plate_without_valid_time"
+                aux_evidence = True
+            else:
+                aux_evidence = bool(
+                    plate_text
+                    or (
+                        bits
+                        & {
+                            "ocr_place", "ocr_value", "matcher", "icon_verifier",
+                            "warning_verifier", "stop_verifier",
+                            "prohibitory_verifier", "face_check",
+                            "green_guide_rule", "blue_guide_rule", "stripe_rule",
+                        }
+                    )
+                )
+            if not yolo_boxes:
+                if not aux_evidence:
+                    return False, "fallback_auxiliary_without_primary_sign"
                 return True, ""
-            return False, "fallback_plate_position"
+            if not self._near_yolo_sign(box, yolo_boxes, frame_shape):
+                return False, "fallback_plate_position"
+            if not aux_evidence:
+                return False, "fallback_auxiliary_without_valid_evidence"
+            return True, ""
         if not existing_detections:
             return True, ""
         yolo_boxes = [
@@ -2776,15 +6047,37 @@ class TrafficSignVisionEngine:
         fallback_require_verifier: bool = False,
         code_override_mode: str = "current",
         refiner_min_side: int = 0,
+        small_raw_pad: bool = False,
+        relative_classifier_crop: bool = False,
+        concordant_review_gate: bool = False,
+        green_guide_require_cls: bool = False,
+        edge_clipped_review_gate: bool = False,
+        content_bbox: list[int] | None = None,
+        letterbox_applied: bool = False,
         debug: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         h, w = detect_img.shape[:2]
         yolo_boxes = [det.get("bbox_px") for det in existing_detections if det.get("bbox_px")]
-        restrict_context = bool(restrict_to_yolo_context and yolo_boxes)
+        fallback_boxes = list(self._fallback_boxes(detect_img, masks))
+        # Kiểm tra trước xem toàn bộ ảnh (YOLO + fallback) có phải là bảng minh họa
+        # nền phẳng đồng nhất (trắng/vàng nhạt/xanh phẳng) hay không để không bỏ sót ô lưới.
+        board_grid_candidates: list[dict[str, Any]] = []
+        for cand_box in list(yolo_boxes) + list(fallback_boxes):
+            if not cand_box or len(cand_box) != 4:
+                continue
+            cw = float(cand_box[2] - cand_box[0])
+            ch = float(cand_box[3] - cand_box[1])
+            if cw <= 0 or ch <= 0 or (cw * ch) >= 0.55 * float(h * w):
+                continue
+            if any(self._iou_xyxy(cand_box, c["bbox_px"]) > 0.30 for c in board_grid_candidates):
+                continue
+            board_grid_candidates.append({"bbox_px": [int(v) for v in cand_box]})
+        board_grid = bool(self._detect_sign_board(board_grid_candidates, detect_img))
+        restrict_context = bool(restrict_to_yolo_context and yolo_boxes and not board_grid)
         source_h, source_w = classify_src.shape[:2]
         sx, sy = source_w / float(max(1, w)), source_h / float(max(1, h))
         out: list[dict[str, Any]] = []
-        for box in self._fallback_boxes(detect_img, masks):
+        for box in fallback_boxes:
             proposal_id = self._next_proposal_id()
             bx1, by1, bx2, by2 = box
             source_side = int(min((bx2 - bx1) * sx, (by2 - by1) * sy))
@@ -2795,18 +6088,23 @@ class TrafficSignVisionEngine:
             source_size_raw = [
                 round((bx2 - bx1) * sx, 2), round((by2 - by1) * sy, 2),
             ]
-            touches_edge = bool(
+            touches_canvas_edge = bool(
                 bx1 * sx <= 2.0
                 or by1 * sy <= 2.0
                 or bx2 * sx >= source_w - 2.0
                 or by2 * sy >= source_h - 2.0
             )
+            touches_content_edge = self._touches_content_edge(
+                box, content_bbox, letterbox_applied
+            )
+            touches_edge = bool(touches_canvas_edge or touches_content_edge)
             entry: dict[str, Any] | None = None
             if debug is not None:
                 mapped = self._padded_box_from_source(classify_src, box, (h, w), pad_ratio=0.10)
                 entry = {
                     "source": "fallback",
                     "tag": "fallback",
+                    "proposal_source": "fallback",
                     "proposal_id": proposal_id,
                     "analysis": True,
                     "det_bbox": [int(v) for v in box],
@@ -2819,6 +6117,10 @@ class TrafficSignVisionEngine:
                     "crop_box": list(mapped[0]) if mapped else None,
                     "source_min_side": source_side,
                     "touches_edge": touches_edge,
+                    "touches_canvas_edge": touches_canvas_edge,
+                    "touches_content_edge": touches_content_edge,
+                    "content_bbox": list(content_bbox) if content_bbox else None,
+                    "raw_classifier_crop_mode": "not_reached",
                     "status": "pending",
                 }
                 debug.append(entry)
@@ -2855,13 +6157,70 @@ class TrafficSignVisionEngine:
                 continue
             inner_crop = None
             exact = self._source_box_exact(classify_src, box, (h, w))
+            if entry is not None:
+                entry["source_roi_box"] = list(exact[0]) if exact is not None else None
+                entry["source_roi_size_hw"] = (
+                    [int(exact[0][3] - exact[0][1]), int(exact[0][2] - exact[0][0])]
+                    if exact is not None else None
+                )
+            raw_classifier_crop = None
+            raw_classifier_box = None
+            raw_crop_created = False
+            raw_crop_actual = ""
+            raw_classifier_crop_mode_requested = self._raw_classifier_crop_mode(
+                relative_classifier_crop=relative_classifier_crop,
+                small_raw_pad=small_raw_pad,
+                source_min_side=source_side,
+                has_exact=exact is not None,
+            )
             if exact is not None:
                 ix1, iy1, ix2, iy2 = exact[0]
                 if ix2 > ix1 and iy2 > iy1:
                     inner_crop = classify_src[iy1:iy2, ix1:ix2].copy()
+                if relative_classifier_crop:
+                    rel = self._relative_padded_classifier_crop(classify_src, exact[0], pad_ratio=0.12)
+                    if rel is not None:
+                        raw_classifier_crop, raw_classifier_box = rel
+                        raw_crop_created = True
+                        raw_crop_actual = "relative_classifier_crop"
+                elif small_raw_pad and 9 <= source_side < 32:
+                    rel = self._relative_padded_raw_crop(classify_src, exact[0])
+                    if rel is not None:
+                        raw_classifier_crop, raw_classifier_box = rel
+                        raw_crop_created = True
+                        raw_crop_actual = "small_raw_pad"
+            raw_classifier_crop_mode = self._actual_raw_classifier_crop_mode(
+                raw_crop_created=raw_crop_created,
+                raw_crop_mode=raw_crop_actual,
+                fallback=True,
+            )
             if entry is not None:
                 entry["crop_shape"] = list(crop.shape[:2])
                 mapped = self._padded_box_from_source(classify_src, box, (h, w), pad_ratio=0.10)
+                entry["raw_classifier_crop_mode"] = raw_classifier_crop_mode
+                entry["raw_classifier_crop_mode_requested"] = raw_classifier_crop_mode_requested
+                entry["raw_classifier_crop_box"] = (
+                    list(raw_classifier_box)
+                    if raw_crop_created and raw_classifier_box is not None
+                    else (list(mapped[0]) if mapped else None)
+                )
+                if raw_crop_created and raw_classifier_crop is not None:
+                    entry["raw_classifier_padding"] = {
+                        "mode": (
+                            "relative_12pct_per_dim_min1"
+                            if raw_crop_actual == "relative_classifier_crop"
+                            else "relative_12pct_min1"
+                        ),
+                        "raw_classifier_crop_mode": raw_classifier_crop_mode,
+                        "source_min_side": source_side,
+                        "source_roi_box": list(exact[0]) if exact is not None else None,
+                        "source_roi_size_hw": (
+                            [int(exact[0][3] - exact[0][1]), int(exact[0][2] - exact[0][0])]
+                            if exact is not None else None
+                        ),
+                        "box": list(raw_classifier_box) if raw_classifier_box is not None else None,
+                        "crop_shape": list(raw_classifier_crop.shape[:2]),
+                    }
                 entry["padding_diag"] = self._debug_padding_diag(
                     classify_src, box, (h, w), crop,
                     mapped[0] if mapped else None,
@@ -2877,17 +6236,23 @@ class TrafficSignVisionEngine:
                 touches_edge=touches_edge,
                 color_gate_mode=color_gate_mode,
                 keep_edge_clipped=keep_edge_clipped,
-                fallback_require_verifier=fallback_require_verifier,
+                fallback_require_verifier=(False if board_grid else fallback_require_verifier),
                 code_override_mode=code_override_mode,
                 refiner_min_side=refiner_min_side,
                 source_min_side=source_side,
                 debug=entry,
                 inner_crop=inner_crop,
+                raw_classifier_crop=raw_classifier_crop,
+                raw_classifier_box=raw_classifier_box,
+                proposal_source="fallback",
+                concordant_review_gate=concordant_review_gate,
+                green_guide_require_cls=green_guide_require_cls,
+                edge_clipped_review_gate=edge_clipped_review_gate,
             )
             if analysis is None:
                 continue
             fallback_allowed, fallback_reject = self._fallback_context_decision(
-                analysis, crop, box, (h, w), existing_detections
+                analysis, crop, box, (h, w), existing_detections, board_grid=board_grid
             )
             if not fallback_allowed:
                 if entry is not None:
@@ -2927,13 +6292,23 @@ class TrafficSignVisionEngine:
                 "review_reason": analysis.get("review_reason", ""),
                 "value_text": (analysis["value"] or {}).get("text", ""),
                 "value": (analysis["value"] or {}).get("value", ""),
+                "value_unit": (analysis["value"] or {}).get("unit", "") or self._value_unit_for_code(analysis["code"]),
+                "value_source": (analysis["value"] or {}).get("source", ""),
                 "value_confidence": (analysis["value"] or {}).get("confidence"),
+                "value_evidence": analysis.get("value_evidence") or {},
+                "value_conflict": bool(analysis.get("value_conflict", False)),
+                "value_missing": bool(analysis.get("value_missing", False)),
+                "symbol_conflict": bool(analysis.get("symbol_conflict_unresolved", False)),
                 "detection_reason": ",".join(analysis["bits"]),
                 "classifier_score": round(float(analysis["cls_score"]), 3),
                 "matcher_score": round(float(analysis["matcher_score"]), 3),
                 "code_source": analysis.get("code_source", ""),
                 "_proposal_id": proposal_id,
             }
+            if analysis.get("classifier_objection"):
+                extras["classifier_objection"] = analysis["classifier_objection"]
+            if analysis.get("background_objection_active"):
+                extras["background_objection_active"] = True
             det = self._make_detection(
                 analysis["code"], analysis["confidence"], box, (h, w),
                 None, "QCVN fallback", roi_bgr=crop,
@@ -2952,6 +6327,11 @@ class TrafficSignVisionEngine:
         iou_thresh: float = 0.55,
         debug: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
+        # Fix 08: enforce the final-payload invariants before duplicate
+        # ordering/dropping so a review-only conflicting payload cannot
+        # outrank a verified one (and fallback/merge outputs are covered).
+        for det in detections:
+            TrafficSignVisionEngine._finalize_detection_payload(det)
         ordered = sorted(
             detections,
             key=lambda d: (bool(d.get("verified", True)), float(d.get("confidence", 0.0))),
@@ -3083,14 +6463,54 @@ class TrafficSignVisionEngine:
         if board_area / float(w * h) > 0.80:
             return None
 
+        # Kích thước ô và khoảng cách cột phải đều như bảng in; giá long môn
+        # lệch/kích thước khác nhau hoặc có thanh sắt cắt qua sẽ bị loại ở
+        # các kiểm tra nền/edge bên dưới.
+        width_vals = [b[2] - b[0] for b in boxes]
+        height_vals = [b[3] - b[1] for b in boxes]
+        if max(width_vals) > 2.0 * max(1.0, min(width_vals)) or max(height_vals) > 2.0 * max(1.0, min(height_vals)):
+            return None
+        if len(col_centers) >= 3:
+            gaps = [col_centers[i + 1] - col_centers[i] for i in range(len(col_centers) - 1)]
+            mean_gap = float(np.mean(gaps))
+            if mean_gap <= 1.0 or float(np.std(gaps)) / mean_gap > 0.22:
+                return None
+        row_counts = [len(row["boxes"]) for row in rows]
+        if max(row_counts) - min(row_counts) > 1:
+            return None
+
+        pad = max(3, int(round(0.08 * min(mw, mh))))
         mask = np.full((by2 - by1, bx2 - bx1), 255, np.uint8)
         for x1, y1, x2, y2 in boxes:
             cv2.rectangle(
                 mask,
-                (int(x1) - bx1 - 2, int(y1) - by1 - 2),
-                (int(x2) - bx1 + 2, int(y2) - by1 + 2),
+                (int(x1) - bx1 - pad, int(y1) - by1 - pad),
+                (int(x2) - bx1 + pad, int(y2) - by1 + pad),
                 0, -1,
             )
+        # Cover every nominal grid cell, including an undetected (missing) icon,
+        # so one absent cell does not contaminate the background statistics. The
+        # grid is still inferred only from regular rows/columns above; gantries
+        # and real signs over sky/bars remain rejected by the flat-background
+        # checks below. No missing cell is ever synthesized as a detection.
+        row_centers = [float(row["cy"]) for row in rows]
+        col_gaps = [
+            col_centers[i + 1] - col_centers[i]
+            for i in range(len(col_centers) - 1)
+        ]
+        row_gaps = [
+            row_centers[i + 1] - row_centers[i]
+            for i in range(len(row_centers) - 1)
+        ]
+        grid_w = max(mw, (min(col_gaps) * 0.92) if col_gaps else mw)
+        grid_h = max(mh, (min(row_gaps) * 0.90) if row_gaps else mh)
+        for cy in row_centers:
+            for cx in col_centers:
+                x1 = int(round(cx - grid_w / 2.0)) - bx1
+                y1 = int(round(cy - grid_h / 2.0)) - by1
+                x2 = int(round(cx + grid_w / 2.0)) - bx1
+                y2 = int(round(cy + grid_h / 2.0)) - by1
+                cv2.rectangle(mask, (x1, y1), (x2, y2), 0, -1)
         if np.count_nonzero(mask) < 80:
             return None
         region = image[by1:by2, bx1:bx2]
@@ -3103,16 +6523,50 @@ class TrafficSignVisionEngine:
         std_v = float(np.std(gray))
         sat = float(np.mean(hsv[:, 1]))
         blue_ratio = float(np.count_nonzero((hsv[:, 0] >= 96) & (hsv[:, 0] <= 134))) / float(len(hsv))
-        light_board = mean_v >= 120.0 and sat <= 110.0
-        solid_board = std_v < 60.0 and mean_v >= 55.0 and (sat <= 90.0 or blue_ratio >= 0.50)
+
+        # Nền phẳng: hầu như không có cạnh trong vùng giữa các biển. Ảnh giá
+        # long môn/cầu vượt có thanh sắt, cột, mây/trời loang → nhiều cạnh và
+        # phương sai cao.
+        region_gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(region_gray, 50, 150)
+        bg_count = max(1, int(np.count_nonzero(mask > 0)))
+        edge_density = float(np.count_nonzero(edges[mask > 0])) / float(bg_count)
+        bh_r, bw_r = mask.shape
+        ring = np.zeros_like(mask)
+        ring[:2, :] = 255
+        ring[-2:, :] = 255
+        ring[:, :2] = 255
+        ring[:, -2:] = 255
+        ring_bg = (mask > 0) & (ring > 0)
+        if np.count_nonzero(ring_bg) >= 20:
+            border_std = float(np.std(region_gray[ring_bg]))
+        else:
+            border_std = std_v
+        if edge_density > 0.07 or border_std > 32.0:
+            return None
+
+        light_board = (
+            mean_v >= 135.0
+            and sat <= 95.0
+            and std_v <= 30.0
+            and edge_density <= 0.05
+        )
+        solid_board = (
+            std_v <= 32.0
+            and mean_v >= 55.0
+            and (sat <= 80.0 or blue_ratio >= 0.50)
+            and edge_density <= 0.06
+        )
         if not (light_board or solid_board):
             return None
 
+        expected_cells = len(rows) * len(col_centers)
         return {
             "bbox_px": [bx1, by1, bx2, by2],
             "count": len(boxes),
             "rows": len(rows),
             "cols": len(col_centers),
+            "missing_cells": max(0, expected_cells - len(boxes)),
         }
 
     @staticmethod
@@ -3321,6 +6775,26 @@ class TrafficSignVisionEngine:
             and metrics["vertices"] <= 8
             and 0.50 <= aspect <= 2.00
         )
+
+    @staticmethod
+    def _green_guide_classifier_supported(
+        yolo_code: str | None,
+        cls_code: str | None,
+        cls_best: dict[str, Any] | None,
+        *,
+        require_cls: bool,
+    ) -> bool:
+        """True when green-guide rule may assign IE.* (optionally requiring IE support)."""
+        if not require_cls:
+            return True
+        if str(yolo_code or "").startswith("IE.") or str(cls_code or "").startswith("IE."):
+            return True
+        best_ie_score = 0.0
+        for item in (cls_best or {}).get("top", []):
+            candidate = str(item.get("code", ""))
+            if candidate.startswith("IE."):
+                best_ie_score = max(best_ie_score, float(item.get("score", 0.0)))
+        return best_ie_score >= 0.20
 
     @staticmethod
     def _green_rect_closed(roi_bgr: np.ndarray) -> bool:
@@ -3590,6 +7064,47 @@ class TrafficSignVisionEngine:
         return metrics["vertices"] >= 5 or metrics["circularity"] >= 0.35
 
     @staticmethod
+    def _tiny_sign_structure_ok(
+        inner_bgr: np.ndarray | None,
+        yolo_conf: float,
+        source_min_side: int,
+    ) -> bool:
+        """Structural/contrast guard for extremely small (<=10 px) rescue boxes.
+
+        A tiny uniform colour spot (e.g. 8x8 px background blob) can be
+        upscaled to 224x224 and receive an inflated classifier score.  Accept
+        such a box only when YOLO itself is confident (>=0.75) or the exact
+        crop has real border-vs-core contrast/structure.
+        """
+        if source_min_side <= 0 or source_min_side > 10:
+            return True
+        if float(yolo_conf) >= 0.75:
+            return True
+        if inner_bgr is None or inner_bgr.size == 0:
+            return False
+        h, w = inner_bgr.shape[:2]
+        if h < 4 or w < 4:
+            return False
+        gray = cv2.cvtColor(inner_bgr, cv2.COLOR_BGR2GRAY)
+        ring_mask = np.zeros((h, w), bool)
+        ring_mask[0, :] = True
+        ring_mask[-1, :] = True
+        ring_mask[:, 0] = True
+        ring_mask[:, -1] = True
+        core_mask = ~ring_mask
+        if not ring_mask.any() or not core_mask.any():
+            return False
+        ring_gray = gray[ring_mask].astype(np.float32)
+        core_gray = gray[core_mask].astype(np.float32)
+        border_core_gray = abs(float(ring_gray.mean()) - float(core_gray.mean()))
+        ring_bgr = inner_bgr[ring_mask].astype(np.float32)
+        core_bgr = inner_bgr[core_mask].astype(np.float32)
+        border_core_bgr = float(
+            np.linalg.norm(ring_bgr.mean(axis=0) - core_bgr.mean(axis=0))
+        )
+        return bool(border_core_gray >= 5.0 or border_core_bgr >= 15.0)
+
+    @staticmethod
     def _small_sign_rescue_evidence(
         *,
         code: str,
@@ -3602,6 +7117,8 @@ class TrafficSignVisionEngine:
         yolo_code: str | None,
         fallback: bool,
         dropped_background: bool,
+        yolo_conf: float = 0.0,
+        legacy_cls_codes: tuple[str, ...] = (),
     ) -> dict[str, Any] | None:
         """Extra evidence for tiny YOLO proposals rejected only by the colour gate.
 
@@ -3618,6 +7135,22 @@ class TrafficSignVisionEngine:
             return None
         cls_code = str(cls_best.get("code") or "")
         if not cls_code or cls_code.lower() == "background":
+            return None
+        # Unconfirmed mappings (CLS-31/37) keep their own code, while the
+        # legacy classifier still predicts the old merged code.  Accept that
+        # alias only as supporting evidence for a review-only tiny rescue.
+        cls_code_matches = bool(
+            cls_code == code or (legacy_cls_codes and cls_code in legacy_cls_codes)
+        )
+        if not TrafficSignVisionEngine._tiny_sign_structure_ok(
+            inner_bgr, yolo_conf, source_min_side
+        ):
+            return None
+        if (
+            source_min_side <= 13
+            and float(yolo_conf) < 0.50
+            and float(cls_score) < 0.70
+        ):
             return None
         inner = TrafficSignVisionEngine._relaxed_color_metrics(inner_bgr)
         red = float(inner.get("red_core", 0.0))
@@ -3649,10 +7182,11 @@ class TrafficSignVisionEngine:
         # Path A: the classifier independently confirms the exact code with a
         # trustworthy score/margin and the exact-box colour matches the family.
         if (
-            cls_code == code
+            cls_code_matches
             and cls_score >= 0.55
             and cls_margin >= 0.05
             and colour_ok
+            and not (float(yolo_conf) < 0.50 and float(cls_score) < 0.75)
         ):
             return {
                 "path": "classifier_colour",
@@ -3661,6 +7195,11 @@ class TrafficSignVisionEngine:
                 "cls_code": cls_code,
                 "cls_score": round(float(cls_score), 4),
                 "cls_margin": round(float(cls_margin), 4),
+                **(
+                    {"legacy_cls_alias": cls_code}
+                    if cls_code != code
+                    else {}
+                ),
             }
         # Path B: mandatory blue disc.  A classifier that reads another
         # direction (or family) must not lend its score to the detector code;
@@ -3685,6 +7224,28 @@ class TrafficSignVisionEngine:
                     "cls_margin": round(float(cls_margin), 4),
                     "note": "classifier code/score not used for verification",
                 }
+        # Path C: tiny prohibitory/warning crop with a high-confidence YOLO
+        # proposal and at least some sign colour on the exact box.  The
+        # classifier may disagree or be under-confident on 8-19 px crops after
+        # a model upgrade; keep the box review-only instead of dropping it.
+        colour_signal = max(red, blue, warm, green, white)
+        if (
+            category in ("prohibitory", "warning")
+            and str(yolo_code) == str(code)
+            and yolo_conf >= 0.75
+            and colour_signal >= 0.05
+            and (cls_code_matches or cls_score >= 0.30)
+        ):
+            return {
+                "path": "yolo_confirmed",
+                "colour_ok": True,
+                "inner_relaxed": relaxed_round,
+                "cls_code": cls_code,
+                "cls_score": round(float(cls_score), 4),
+                "cls_margin": round(float(cls_margin), 4),
+                "yolo_conf": round(float(yolo_conf), 4),
+                "note": "high-confidence tiny YOLO box; classifier score not used for verification",
+            }
         return None
 
     def _color_gate_decision(
@@ -3703,6 +7264,8 @@ class TrafficSignVisionEngine:
         source_min_side: int = 0,
         inner_bgr: np.ndarray | None = None,
         dropped_background: bool = False,
+        allow_concordant_review: bool = False,
+        allow_edge_clipped_review: bool = False,
     ) -> dict[str, Any]:
         """Evidence-aware colour/geometry gate.
 
@@ -3759,7 +7322,12 @@ class TrafficSignVisionEngine:
 
         accepted = False
         reason = "no_independent_evidence"
-        if evidence > 0:
+        tiny_structure_ok = True
+        if 0 < int(source_min_side or 0) < 10:
+            tiny_structure_ok = TrafficSignVisionEngine._tiny_sign_structure_ok(
+                inner_bgr, yolo_conf, source_min_side
+            )
+        if evidence > 0 and tiny_structure_ok:
             crop_side = min(roi_bgr.shape[:2])
             colour_signal = max(
                 relaxed["red_core"], relaxed["blue_core"], relaxed["warm_core"],
@@ -3822,10 +7390,98 @@ class TrafficSignVisionEngine:
                 if relaxed["white_core"] >= 0.08 and evidence >= 2:
                     accepted = True
                     reason = "auxiliary_white_core"
+        concordant_review = False
+        if (
+            not accepted
+            and allow_concordant_review
+            and not fallback
+            and yolo_code is not None
+            and cls_best is not None
+            and str(yolo_code) == str(code)
+            and cls_code == str(code)
+            and float(yolo_conf) >= 0.50
+            and float(cls_score) >= 0.95
+            and float(cls_margin) >= 0.50
+            and int(source_min_side or 0) >= 18
+            and inner_bgr is not None
+            and inner_bgr.size
+            and min(inner_bgr.shape[:2]) >= 12
+        ):
+            inner_relaxed = TrafficSignVisionEngine._relaxed_color_metrics(inner_bgr)
+            if category == "prohibitory":
+                inner_colour_ok = bool(
+                    (inner_relaxed["red_core"] >= 0.08 and inner_relaxed["white_core"] >= 0.05)
+                    or (inner_relaxed["blue_core"] >= 0.12 and inner_relaxed["red_core"] >= 0.05)
+                    or inner_relaxed["red_core"] >= 0.20
+                )
+            elif category == "warning":
+                inner_colour_ok = bool(inner_relaxed["warm_core"] >= 0.10 and inner_relaxed["red_core"] >= 0.05)
+            elif category == "mandatory":
+                inner_colour_ok = bool(inner_relaxed["blue_core"] >= 0.10)
+            else:
+                inner_colour_ok = bool(
+                    inner_relaxed["green_core"] >= 0.10 or inner_relaxed["blue_core"] >= 0.10
+                )
+            if (
+                inner_colour_ok
+                and TrafficSignVisionEngine._crop_has_sign_structure(inner_bgr)
+                and not TrafficSignVisionEngine._red_square_corners(inner_bgr)
+            ):
+                accepted = True
+                reason = "concordant_review_gate"
+                evidence = 2
+                concordant_review = True
+        edge_clipped_review = False
+        if (
+            not accepted
+            and allow_edge_clipped_review
+            and not fallback
+            and touches_edge
+            and yolo_code is not None
+            and str(yolo_code) == str(code)
+            and cls_best is not None
+            and cls_agrees
+            and float(yolo_conf) >= 0.50
+            and float(cls_score) >= 0.90
+            and float(cls_margin) >= 0.50
+            and int(source_min_side or 0) >= 18
+            and inner_bgr is not None
+            and inner_bgr.size
+            and min(inner_bgr.shape[:2]) >= 12
+        ):
+            inner_relaxed = TrafficSignVisionEngine._relaxed_color_metrics(inner_bgr)
+            if category == "prohibitory":
+                inner_colour_ok = bool(
+                    (inner_relaxed["red_core"] >= 0.08 and inner_relaxed["white_core"] >= 0.05)
+                    or (inner_relaxed["blue_core"] >= 0.12 and inner_relaxed["red_core"] >= 0.05)
+                    or inner_relaxed["red_core"] >= 0.20
+                )
+            elif category == "warning":
+                inner_colour_ok = bool(inner_relaxed["warm_core"] >= 0.10 and inner_relaxed["red_core"] >= 0.05)
+            elif category == "mandatory":
+                inner_colour_ok = bool(inner_relaxed["blue_core"] >= 0.10)
+            else:
+                inner_colour_ok = bool(
+                    inner_relaxed["green_core"] >= 0.10 or inner_relaxed["blue_core"] >= 0.10
+                )
+            if (
+                inner_colour_ok
+                and TrafficSignVisionEngine._crop_has_sign_structure(inner_bgr)
+                and not TrafficSignVisionEngine._red_square_corners(inner_bgr)
+            ):
+                accepted = True
+                reason = "edge_clipped_review_gate"
+                evidence = 1
+                edge_clipped_review = True
         if not accepted and evidence > 0:
             reason = "colour_evidence_insufficient"
         rescue = None
         if not accepted:
+            legacy_cls_codes = tuple(
+                str(v)
+                for v in ((meta.get("classifier_legacy_codes") or ()) if meta.get("unconfirmed_mapping") else ())
+                if v
+            )
             rescue = TrafficSignVisionEngine._small_sign_rescue_evidence(
                 code=code,
                 category=category,
@@ -3837,6 +7493,8 @@ class TrafficSignVisionEngine:
                 yolo_code=yolo_code,
                 fallback=fallback,
                 dropped_background=dropped_background,
+                yolo_conf=yolo_conf,
+                legacy_cls_codes=legacy_cls_codes,
             )
             if rescue is not None:
                 accepted = True
@@ -3849,6 +7507,8 @@ class TrafficSignVisionEngine:
             "strict_hopeless": bool(strict_hopeless),
             "cls_agrees": cls_agrees,
             "touches_edge": bool(touches_edge),
+            "concordant_review": bool(concordant_review),
+            "edge_clipped_review": bool(edge_clipped_review),
             "rescue": rescue,
             **{f"relaxed_{key}": round(float(value), 4) for key, value in relaxed.items()},
         }
@@ -4308,9 +7968,59 @@ class TrafficSignVisionEngine:
 
         return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
 
+    def _get_dense_detector(self) -> tuple[Any | None, str | None]:
+        """Lazy-loads the archived C0 dense-scene detector (read-only) while keeping C2 default frozen."""
+        if self._dense_detector_model is not None:
+            return self._dense_detector_model, self._dense_detector_path
+        candidate = self.models_dir / "archive_c0_serving" / "best.pt"
+        if not candidate.is_file():
+            return None, None
+        try:
+            from ultralytics import YOLO  # type: ignore
+
+            model = YOLO(str(candidate))
+            task = str(getattr(model, "task", "detect") or "detect")
+            if task not in ("detect", "segment"):
+                return None, None
+            self._dense_detector_model = model
+            try:
+                self._dense_detector_path = str(
+                    candidate.resolve().relative_to(self.project_root.resolve())
+                )
+            except ValueError:
+                self._dense_detector_path = "archive_c0_serving/best.pt"
+            return self._dense_detector_model, self._dense_detector_path
+        except Exception:
+            return None, None
+
     def process_frame(self, bgr_raw: np.ndarray, params: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._frame_lock:
-            return self._process_frame(bgr_raw, params)
+            profile = str((params or {}).get("detector_profile") or "c2").strip().lower()
+            if profile in ("c0", "dense", "c0_dense"):
+                dense_model, dense_path = self._get_dense_detector()
+                if dense_model is not None:
+                    orig_model = self.yolo_model
+                    orig_path = self.yolo_model_path
+                    orig_val_cache = self._detector_value_codes_cache
+                    orig_codes_cache = self._detector_codes_cache
+                    try:
+                        self.yolo_model = dense_model
+                        self.yolo_model_path = dense_path
+                        self._detector_value_codes_cache = None
+                        self._detector_codes_cache = None
+                        result = self._process_frame(bgr_raw, params)
+                        if isinstance(result, dict):
+                            result["detector_profile"] = "c0"
+                        return result
+                    finally:
+                        self.yolo_model = orig_model
+                        self.yolo_model_path = orig_path
+                        self._detector_value_codes_cache = orig_val_cache
+                        self._detector_codes_cache = orig_codes_cache
+            result = self._process_frame(bgr_raw, params)
+            if isinstance(result, dict):
+                result["detector_profile"] = "c2"
+            return result
 
     def _process_frame(self, bgr_raw: np.ndarray, params: dict[str, Any] | None) -> dict[str, Any]:
         p = params or {}
@@ -4327,7 +8037,7 @@ class TrafficSignVisionEngine:
         } if debug_enabled else {}
         self._ocr_calls = 0
         self._ocr_max_calls = (
-            1 if fast_stream else max(0, min(4, int(p.get("ocr_max_calls", 2))))
+            1 if fast_stream else max(0, min(4, int(p.get("ocr_max_calls", 3))))
         )
         self._proposal_seq = 0
         self._debug_images = bool(p.get("debug_images", True)) and not fast_stream
@@ -4367,7 +8077,7 @@ class TrafficSignVisionEngine:
         else:
             detector_mode = "yolo" if self.yolo_model is not None else "opencv"
 
-        yolo_conf = max(0.10, min(0.95, float(p.get("yolo_conf", 0.45))))
+        yolo_conf = max(0.10, min(0.95, float(p.get("yolo_conf", DEFAULT_YOLO_CONF))))
         yolo_iou = max(0.15, min(0.90, float(p.get("yolo_iou", 0.45))))
         yolo_imgsz = int(p.get("yolo_imgsz", 640))
         if yolo_imgsz not in (640, 800, 960, 1024, 1280):
@@ -4395,6 +8105,49 @@ class TrafficSignVisionEngine:
             code_override_mode = "yolo_only"
         refiner_min_side = max(0, min(128, int(p.get("refiner_min_side", 48))))
         min_box_side = max(6, min(64, int(p.get("min_box_side", 8))))
+        enable_letterbox_trim = bool(p.get("letterbox_trim", DEFAULT_ENABLE_LETTERBOX_TRIM))
+        enable_small_raw_pad = bool(p.get("small_raw_pad", DEFAULT_ENABLE_SMALL_RAW_PAD))
+        enable_relative_classifier_crop = bool(
+            p.get("relative_classifier_crop", DEFAULT_ENABLE_RELATIVE_CLASSIFIER_CROP)
+        )
+        enable_concordant_review_gate = bool(
+            p.get("concordant_review_gate", DEFAULT_ENABLE_CONCORDANT_REVIEW_GATE)
+        )
+        enable_green_guide_require_cls = bool(
+            p.get("green_guide_require_cls", DEFAULT_ENABLE_GREEN_GUIDE_REQUIRE_CLS)
+        )
+        enable_edge_clipped_review_gate = bool(
+            p.get("edge_clipped_review_gate", DEFAULT_ENABLE_EDGE_CLIPPED_REVIEW_GATE)
+        )
+        tiling_min_side = max(
+            160, min(4096, int(p.get("tiling_min_side", DEFAULT_TILING_MIN_SIDE)))
+        )
+
+        def _optional_conf_param(key: str) -> float | None:
+            raw_val = p.get(key)
+            if raw_val is None or raw_val == "":
+                return None
+            try:
+                return max(0.22, min(0.95, float(raw_val)))
+            except (TypeError, ValueError):
+                return None
+
+        ms_conf_param = _optional_conf_param("multiscale_conf")
+        tile_conf_param = _optional_conf_param("tile_conf")
+        # At the winning default operating point, omitted multiscale/tile
+        # thresholds use the tested A4 asymmetric 0.25/0.25 defaults.  Calls
+        # that explicitly set another yolo_conf keep the legacy proportional
+        # formulas in _run_yolo_detections unless they pass these keys too.
+        if "multiscale_conf" not in p and abs(yolo_conf - DEFAULT_YOLO_CONF) < 1e-9:
+            ms_conf_param = DEFAULT_MULTISCALE_CONF
+        if "tile_conf" not in p and abs(yolo_conf - DEFAULT_YOLO_CONF) < 1e-9:
+            tile_conf_param = DEFAULT_TILE_CONF
+        enable_low_conf_cls_gate = bool(
+            p.get("low_conf_cls_gate", DEFAULT_ENABLE_LOW_CONF_CLS_GATE)
+        )
+        enable_circle_aspect_guard = bool(
+            p.get("circle_aspect_guard", DEFAULT_ENABLE_CIRCLE_ASPECT_REVIEW)
+        )
 
         # Environmental degradation lab parameters
         noise_sigma = max(0.0, min(40.0, float(p.get("noise_sigma", 0.0))))
@@ -4408,7 +8161,18 @@ class TrafficSignVisionEngine:
             bgr_base, noise_sigma, blur_kernel, brightness_shift, rotate_deg
         )
         t_stage0 = (time.perf_counter() - t0) * 1000.0
-        stats_in = compute_image_stats(stage0_img)
+        letterbox_info = detect_letterbox_content(stage0_img)
+        content_bbox = list(letterbox_info.get("content_bbox") or [0, 0, w0, h0])
+        stats_full = _image_stats_from_region(stage0_img)
+        if letterbox_info.get("applied"):
+            cx1, cy1, cx2, cy2 = content_bbox
+            stats_content = _image_stats_from_region(stage0_img[cy1:cy2, cx1:cx2])
+        else:
+            stats_content = dict(stats_full)
+        use_content_stats = bool(enable_letterbox_trim and letterbox_info.get("applied"))
+        # Only the content region drives the S0-vs-S2 decision; coordinates and
+        # the educational S0-S3 images are never cropped or shifted.
+        stats_in = stats_content if use_content_stats else stats_full
 
         # Stage 1: Bilateral Filter (Edge-preserving denoising)
         t1 = time.perf_counter()
@@ -4511,7 +8275,15 @@ class TrafficSignVisionEngine:
 
         if debug_enabled:
             debug_payload["stages"] = {
-                "S0": {"shape": list(stage0_img.shape[:2]), "stats": stats_in},
+                "S0": {
+                    "shape": list(stage0_img.shape[:2]),
+                    "stats": stats_in,
+                    "stats_full": stats_full,
+                    "stats_content": stats_content,
+                    "content_bbox": content_bbox,
+                    "letterbox": dict(letterbox_info),
+                    "stats_source": "content" if use_content_stats else "full",
+                },
                 "S1": {"shape": list(stage1_img.shape[:2])},
                 "S2": {"shape": list(stage2_img.shape[:2])},
                 "S3": {
@@ -4530,9 +8302,35 @@ class TrafficSignVisionEngine:
                         else "poor_input_quality" if poor_input_quality
                         else "clear_input"
                     ),
+                    "poor_input_quality": poor_input_quality,
+                    "stats_source": "content" if use_content_stats else "full",
+                    "content_bbox": content_bbox,
+                    "letterbox_trim_enabled": enable_letterbox_trim,
+                    "small_raw_pad_enabled": enable_small_raw_pad,
+                    "relative_classifier_crop_enabled": enable_relative_classifier_crop,
+                    "concordant_review_gate_enabled": enable_concordant_review_gate,
+                    "green_guide_require_cls_enabled": enable_green_guide_require_cls,
+                    "edge_clipped_review_gate_enabled": enable_edge_clipped_review_gate,
+                    "tiling_enabled": bool(enable_tiling),
+                    "tiling_min_side": int(tiling_min_side),
+                    "tiling_active": bool(
+                        enable_tiling and max(yolo_input.shape[:2]) >= int(tiling_min_side)
+                    ),
+                    "low_conf_cls_gate_enabled": bool(enable_low_conf_cls_gate),
+                    "circle_aspect_guard_enabled": bool(enable_circle_aspect_guard),
+                    "multiscale_conf_param": ms_conf_param,
+                    "tile_conf_param": tile_conf_param,
                 },
             }
             debug_payload["applied_degradations"] = applied_deg
+            debug_payload["content_bbox"] = content_bbox
+            debug_payload["stats_full"] = stats_full
+            debug_payload["stats_content"] = stats_content
+            debug_payload["letterbox"] = {
+                **letterbox_info,
+                "enabled": enable_letterbox_trim,
+                "stats_source": "content" if use_content_stats else "full",
+            }
 
         if self.yolo_model is not None and detector_mode in ("yolo", "hybrid"):
             detections.extend(
@@ -4552,6 +8350,18 @@ class TrafficSignVisionEngine:
                     code_override_mode=code_override_mode,
                     refiner_min_side=refiner_min_side,
                     fast_stream=fast_stream,
+                    small_raw_pad=enable_small_raw_pad,
+                    relative_classifier_crop=enable_relative_classifier_crop,
+                    concordant_review_gate=enable_concordant_review_gate,
+                    green_guide_require_cls=enable_green_guide_require_cls,
+                    edge_clipped_review_gate=enable_edge_clipped_review_gate,
+                    tiling_min_side=tiling_min_side,
+                    multiscale_conf=ms_conf_param,
+                    tile_conf=tile_conf_param,
+                    low_conf_cls_gate=enable_low_conf_cls_gate,
+                    circle_aspect_guard=enable_circle_aspect_guard,
+                    content_bbox=content_bbox,
+                    letterbox_applied=bool(letterbox_info.get("applied")),
                     debug=debug_payload.get("yolo_proposals") if debug_enabled else None,
                 )
             )
@@ -4574,9 +8384,81 @@ class TrafficSignVisionEngine:
                     fallback_require_verifier=fallback_require_verifier,
                     code_override_mode=code_override_mode,
                     refiner_min_side=refiner_min_side,
+                    small_raw_pad=enable_small_raw_pad,
+                    relative_classifier_crop=enable_relative_classifier_crop,
+                    concordant_review_gate=enable_concordant_review_gate,
+                    green_guide_require_cls=enable_green_guide_require_cls,
+                    edge_clipped_review_gate=enable_edge_clipped_review_gate,
+                    content_bbox=content_bbox,
+                    letterbox_applied=bool(letterbox_info.get("applied")),
                     debug=debug_payload.get("fallback_proposals") if debug_enabled else None,
                 )
             )
+
+        # Stage 3.4 real-bug fix: on small close-up ROI images CLAHE can distort
+        # the yellow/blue HSV boundary enough that stage2 fallback misses roi_R308b.
+        # Retry once on the untouched stage0 image under a narrow condition:
+        # zero detections so far, CLAHE enabled, small ROI <=320 px, full static
+        # upload path.  Use the exact same HSV segmentation + safety gates.
+        if (
+            self.yolo_model is not None
+            and detector_mode in ("yolo", "hybrid")
+            and enable_fallback
+            and not fast_stream
+            and enable_clahe
+            and len(detections) == 0
+            and max(stage0_img.shape[:2]) <= 320
+        ):
+            hsv0 = cv2.cvtColor(stage0_img, cv2.COLOR_BGR2HSV)
+            mask_red0, mask_blue0, mask_yellow0 = self._hsv_masks(hsv0)
+            m_red0 = cv2.morphologyEx(
+                cv2.morphologyEx(mask_red0, cv2.MORPH_OPEN, kernel_open),
+                cv2.MORPH_CLOSE, kernel_close,
+            )
+            m_blue0 = cv2.morphologyEx(
+                cv2.morphologyEx(mask_blue0, cv2.MORPH_OPEN, kernel_open),
+                cv2.MORPH_CLOSE, kernel_close,
+            )
+            m_yellow0 = cv2.morphologyEx(
+                cv2.morphologyEx(mask_yellow0, cv2.MORPH_OPEN, kernel_open),
+                cv2.MORPH_CLOSE, kernel_close,
+            )
+            union_mask0 = cv2.bitwise_or(cv2.bitwise_or(m_red0, m_blue0), m_yellow0)
+            union_closed0 = cv2.morphologyEx(union_mask0, cv2.MORPH_CLOSE, kernel_close)
+            retry_debug = None
+            retry_debug_start = 0
+            if debug_enabled:
+                debug_payload["fallback_unclahe_retry"] = True
+                debug_payload["fallback_unclahe_stage_source"] = "stage0_unclahe"
+                retry_debug = debug_payload.setdefault("fallback_proposals", [])
+                retry_debug_start = len(retry_debug)
+            retry_detections = self._run_fallback_detections(
+                stage0_img,
+                (m_red0, m_blue0, m_yellow0, union_closed0),
+                classify_src,
+                existing_detections=detections,
+                review_conf=review_conf,
+                restrict_to_yolo_context=(detector_mode == "yolo"),
+                color_gate_mode=color_gate_mode,
+                keep_edge_clipped=keep_edge_clipped,
+                fallback_require_verifier=fallback_require_verifier,
+                code_override_mode=code_override_mode,
+                refiner_min_side=refiner_min_side,
+                small_raw_pad=enable_small_raw_pad,
+                relative_classifier_crop=enable_relative_classifier_crop,
+                concordant_review_gate=enable_concordant_review_gate,
+                green_guide_require_cls=enable_green_guide_require_cls,
+                edge_clipped_review_gate=enable_edge_clipped_review_gate,
+                content_bbox=content_bbox,
+                letterbox_applied=bool(letterbox_info.get("applied")),
+                debug=retry_debug,
+            )
+            if retry_debug is not None:
+                for entry in retry_debug[retry_debug_start:]:
+                    if isinstance(entry, dict):
+                        entry["stage_source"] = "stage0_unclahe"
+                        entry["fallback_unclahe_retry"] = True
+            detections.extend(retry_detections)
 
         if detector_mode == "opencv" or (detector_mode == "hybrid"):
             detections.extend(
@@ -4600,6 +8482,7 @@ class TrafficSignVisionEngine:
         )
         if board:
             bx1, by1, bx2, by2 = board["bbox_px"]
+            board_pids: set[Any] = set()
             for det in detections:
                 dx1, dy1, dx2, dy2 = det["bbox_px"]
                 cx, cy = (dx1 + dx2) / 2.0, (dy1 + dy2) / 2.0
@@ -4609,11 +8492,31 @@ class TrafficSignVisionEngine:
                     det["needs_review"] = True
                     if not det.get("review_reason"):
                         det["review_reason"] = "sign_board"
+                    if det.get("_proposal_id") is not None:
+                        board_pids.add(det.get("_proposal_id"))
+            if debug_enabled and board_pids:
+                for bucket in ("yolo_proposals", "fallback_proposals"):
+                    for entry in debug_payload.get(bucket) or []:
+                        if entry.get("proposal_id") not in board_pids:
+                            continue
+                        if "branch_resolved_by_verifier" in entry:
+                            entry["branch_resolved_by_verifier"] = False
+                            entry["branch_resolution_blocked_by"] = "sign_board"
+                        chain = entry.get("decision_chain")
+                        if isinstance(chain, list):
+                            entry["decision_chain"] = [
+                                ev for ev in chain
+                                if ev.get("event") != "branch_resolved_by_verifier"
+                            ]
             warnings.append(
                 f"Phát hiện bảng thông tin {board['rows']}×{board['cols']} "
                 f"({board['count']} biểu tượng): đây là biểu tượng trên bảng, "
                 "không phải biển báo thực địa."
             )
+        for det in detections:
+            TrafficSignVisionEngine._finalize_detection_payload(det)
+            if det.get("board") or det.get("needs_review") or det.get("background_objection_active"):
+                det["verified"] = False
         if self.cls_model is None:
             warnings.append(
                 "Chưa nạp best_cls257.pt: chỉ dùng YOLO + bộ xác minh QCVN."
@@ -4655,7 +8558,10 @@ class TrafficSignVisionEngine:
         t_stage4 = (time.perf_counter() - t4) * 1000.0
         total_ms = (time.perf_counter() - t_start) * 1000.0
 
-        stats_enh = compute_image_stats(stage2_img)
+        stats_enh = compute_image_stats(
+            stage2_img,
+            content_bbox=content_bbox if use_content_stats else None,
+        )
         psnr_bilateral = compute_psnr(stage0_img, stage1_img)
         psnr_clahe = compute_psnr(stage0_img, stage2_img)
         mask_coverage = round(100.0 * float(np.count_nonzero(segmentation_mask)) / float(h * w), 2)
@@ -4675,7 +8581,7 @@ class TrafficSignVisionEngine:
             )
 
         s4_imgsz = min(yolo_imgsz, 640) if max(h, w) < 1000 else yolo_imgsz
-        tiling_active = enable_tiling and max(h, w) >= 1000
+        tiling_active = enable_tiling and max(h, w) >= tiling_min_side
         cls_label = f" · cls{self.get_classifier_num_classes()}" if self.cls_model is not None else ""
         s4_tech = (
             f"YOLO {s4_imgsz}px"

@@ -151,6 +151,16 @@ def _decode_request_image() -> tuple[np.ndarray | None, dict]:
     return None, params
 
 
+@api_v1.route("/metrics", methods=["GET"])
+def metrics():
+    """Returns trained metrics.json only when it matches the active checkpoint."""
+    eng = _get_engine()
+    payload, status = _load_trained_metrics(eng)
+    if payload is None:
+        return jsonify({"ok": False, "trained_metrics": None, "trained_metrics_status": status}), 409
+    return jsonify(payload)
+
+
 @api_v1.route("/health", methods=["GET"])
 def health():
     eng = _get_engine()

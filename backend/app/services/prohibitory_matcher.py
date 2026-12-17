@@ -30,6 +30,7 @@ INDEX = ASSET_DIR / "index.json"
 SIZE = 128
 PAD = 0.04
 MIN_TEMPLATE_SCORE = 0.55
+COLOR_WEIGHTS = (0.35, 0.20, 0.30, 0.15)
 
 
 def _red_mask(hsv: np.ndarray) -> np.ndarray:
@@ -91,6 +92,16 @@ class ProhibitoryMatcher:
     def __init__(self, asset_dir: Path | None = None):
         self.asset_dir = asset_dir or ASSET_DIR
         self.templates: dict[str, tuple[np.ndarray, tuple[np.ndarray, ...]]] = {}
+        # Static template matrices for batched cosine/mask scoring.  The old
+        # loop called cv2.matchTemplate once per template (52 calls/crop) and
+        # rebuilt boolean masks every time; the vectorized path is
+        # mathematically equivalent and ~10x faster.
+        self._template_flat: dict[str, list[tuple[np.ndarray, float]]] = {}
+        self._codes: list[str] = []
+        self._gray_zero_mean: np.ndarray | None = None
+        self._gray_norms: np.ndarray | None = None
+        self._mask_bits: list[tuple[int, int, int, int]] | None = None
+        self._mask_sums: np.ndarray | None = None
         self._load()
 
     def _load(self) -> None:
@@ -112,7 +123,48 @@ class ProhibitoryMatcher:
             crop = _crop_sign(img, templ=True)
             if crop is None:
                 continue
-            self.templates[code] = _features(crop)
+            features = _features(crop)
+            self.templates[code] = features
+            self._template_flat[code] = [
+                (mask.reshape(-1) > 0, float(np.count_nonzero(mask)))
+                for mask in features[1]
+            ]
+        self._finalize_matrices()
+
+    def _finalize_matrices(self) -> None:
+        self._codes = list(self.templates.keys())
+        n = len(self._codes)
+        if n == 0:
+            self._gray_zero_mean = None
+            self._gray_norms = None
+            self._mask_bits = None
+            self._mask_sums = None
+            return
+        flat_size = SIZE * SIZE
+        gray_mat = np.empty((n, flat_size), dtype=np.float64)
+        mask_bits: list[tuple[int, int, int, int]] = []
+        mask_sums = np.empty((n, 4), dtype=np.float64)
+        for i, code in enumerate(self._codes):
+            tpl_gray, tpl_masks = self.templates[code]
+            vec = tpl_gray.astype(np.float64).reshape(-1)
+            gray_mat[i] = vec
+            flat = self._template_flat.get(code)
+            if flat is None:
+                flat = [
+                    (mask.reshape(-1) > 0, float(np.count_nonzero(mask)))
+                    for mask in tpl_masks
+                ]
+                self._template_flat[code] = flat
+            bits = []
+            for c, (t_flat, t_sum) in enumerate(flat):
+                mask_sums[i, c] = t_sum
+                bits.append(int.from_bytes(np.packbits(t_flat).tobytes(), "big"))
+            mask_bits.append(tuple(bits))  # type: ignore[arg-type]
+        gray_mat -= gray_mat.mean(axis=1, keepdims=True)
+        self._gray_zero_mean = gray_mat
+        self._gray_norms = np.linalg.norm(gray_mat, axis=1)
+        self._mask_bits = mask_bits
+        self._mask_sums = mask_sums
 
     def match(self, roi_bgr: np.ndarray, topk: int = 5) -> dict | None:
         if not self.templates or roi_bgr is None or roi_bgr.size == 0:
@@ -121,20 +173,41 @@ class ProhibitoryMatcher:
         if crop is None:
             return None
         query_gray, query_masks = _features(crop)
-        q_flat = [m.reshape(-1) > 0 for m in query_masks]
-        q_sum = [float(np.count_nonzero(q)) for q in q_flat]
+        q_bits = []
+        q_sum: list[float] = []
+        for mask in query_masks:
+            flat_bool = mask.reshape(-1) > 0
+            q_bits.append(int.from_bytes(np.packbits(flat_bool).tobytes(), "big"))
+            q_sum.append(float(np.count_nonzero(flat_bool)))
+
+        if (
+            self._gray_zero_mean is None
+            or self._gray_norms is None
+            or self._mask_bits is None
+            or self._mask_sums is None
+        ):
+            self._finalize_matrices()
+        if self._gray_zero_mean is None or self._mask_bits is None or self._mask_sums is None:
+            return None
+        q_vec = query_gray.astype(np.float64).reshape(-1)
+        q_vec -= q_vec.mean()
+        q_norm = float(np.linalg.norm(q_vec))
+        denom = self._gray_norms * q_norm
+        with np.errstate(divide="ignore", invalid="ignore"):
+            corr_raw = np.where(denom > 0, (self._gray_zero_mean @ q_vec) / denom, 0.0)
+        corr = np.maximum(0.0, (corr_raw + 1.0) * 0.5)
 
         scores: dict[str, float] = {}
-        for code, (tpl_gray, tpl_masks) in self.templates.items():
-            corr = float(cv2.matchTemplate(query_gray, tpl_gray, cv2.TM_CCOEFF_NORMED)[0, 0])
-            corr = max(0.0, (corr + 1.0) * 0.5)
+        weights = COLOR_WEIGHTS
+        for i, code in enumerate(self._codes):
+            tpl_bits = self._mask_bits[i]
+            tpl_sums = self._mask_sums[i]
             color = 0.0
-            for idx, tpl_mask in enumerate(tpl_masks):
-                t_flat = tpl_mask.reshape(-1) > 0
-                inter = float(np.count_nonzero(q_flat[idx] & t_flat))
-                total = q_sum[idx] + float(np.count_nonzero(t_flat))
-                color += (2.0 * inter / max(1.0, total)) * (0.35, 0.20, 0.30, 0.15)[idx]
-            scores[code] = 0.55 * corr + 0.45 * color
+            for c in range(4):
+                inter = float((q_bits[c] & tpl_bits[c]).bit_count())
+                total = q_sum[c] + float(tpl_sums[c])
+                color += (2.0 * inter / max(1.0, total)) * weights[c]
+            scores[code] = 0.55 * float(corr[i]) + 0.45 * color
 
         # P.136/P.138/P.139 share a nearly identical ring and up-arrow.
         # A horizontal branch detected inside the ring is the only reliable

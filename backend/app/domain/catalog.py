@@ -510,10 +510,22 @@ for _label, _code, _category, _geometry, _name_en in _BEST82_EXTRA_ROWS:
 # "Đèn đỏ"), not QCVN warning signs.  Keep the labels resolvable (the mapping
 # coverage test needs all 82 classes) but mark them so the detector silently
 # drops their boxes instead of drawing W.209 around street lights.
-for _non_sign_label in ("Đèn xanh", "Đèn đỏ"):
+for _non_sign_label, _non_sign_code in (("Đèn xanh", "CLS-54"), ("Đèn đỏ", "CLS-55")):
     _non_sign_rec = YOLO_LABEL_LOOKUP.get(_norm(_non_sign_label))
     if _non_sign_rec is not None:
+        # Keep the raw label resolvable for the 82-class coverage check, but
+        # never point it at W.209 / the W.209 warning-sign template: IDs 54/55
+        # are real traffic-light heads, not QCVN W.209 ("Giao nhau với đèn
+        # giao thông", ID 22).  The distinct CLS-54/CLS-55 code plus the
+        # non_sign flag keeps them separate even in metadata-only consumers.
         _non_sign_rec["non_sign"] = True
+        _non_sign_rec["code"] = _non_sign_code
+        _non_sign_rec["template_code"] = ""
+        _non_sign_rec["category"] = "informatory"
+        _non_sign_rec["geometry"] = "square"
+        # Allow text lookup by the distinct non-sign code without changing the
+        # 82-class label lookup used by the detector.
+        YOLO_LABEL_LOOKUP[_norm(_non_sign_code)] = _non_sign_rec
 
 # Explicit speed-limit catalog: every P.127-XX value used by the 82-class
 # detector and the 344-class classifier must resolve by code and by the common
@@ -594,6 +606,47 @@ for _code, _meta in _SUPPLEMENTAL_QCVN_META.items():
 _camera = YOLO_LABEL_LOOKUP[_norm("Đường có camera giám sát")]
 _camera.update(template_code="", unconfirmed_mapping=True)
 YOLO_LABEL_LOOKUP[_norm("CLS-11")] = _camera
+
+# Fix 04/06: two different detector IDs must not be collapsed into one QCVN
+# code/template/verified state merely because the legacy catalog mapped them
+# together.  ID 13 ("Cấm mô tô xe máy") keeps P.104 and ID 18 ("Cấm rẽ phải")
+# keeps P.123b.  The semantically different classes ID 37 (motorbike + three-
+# wheeler) and ID 31 (motorbike + right-turn arrow) have no user-approved QCVN
+# code yet, so they keep their original model names with their own unresolved
+# CLS-37 / CLS-31 codes: template_code="", unconfirmed_mapping=True and
+# verified=False.  The detector class order (82 IDs) is unchanged.
+for _label, _cls_code, _category, _name_en, _action_vi, _legacy_cls_codes in (
+    (
+        "Cấm xe hai và ba bánh", "CLS-37", "prohibitory",
+        "No Two- and Three-Wheeled Vehicles (unconfirmed QCVN code)",
+        "Nhãn mô hình ID 37 (hình mô tô và xe ba bánh); chưa có mã QCVN được duyệt, cần kiểm tra thủ công.",
+        ("P.104",),
+    ),
+    (
+        "Cấm xe máy rẻ phải", "CLS-31", "prohibitory",
+        "No Motorcycle Right Turn (unconfirmed QCVN code)",
+        "Nhãn mô hình ID 31 (hình mô tô kèm mũi tên rẽ phải); chưa có mã QCVN được duyệt, cần kiểm tra thủ công.",
+        ("P.123b",),
+    ),
+):
+    _rec = YOLO_LABEL_LOOKUP.get(_norm(_label))
+    if _rec is not None:
+        _rec.update(
+            code=_cls_code,
+            template_code="",
+            unconfirmed_mapping=True,
+            # Legacy classifier v7/v8 still predicts the old merged QCVN
+            # code for tiny crops.  This metadata only lets that prediction
+            # support review-only tiny rescue for the same detector ID; it
+            # never changes the output code, template or verified state.
+            classifier_legacy_codes=_legacy_cls_codes,
+            name_vi=_label,
+            name_en=_name_en,
+            category=_category,
+            geometry="circle",
+            action_vi=_action_vi,
+        )
+        YOLO_LABEL_LOOKUP[_norm(_cls_code)] = _rec
 for _direction, _sign_code in (("trái", "P.138"), ("phải", "P.139")):
     _name = f"Cấm đi thẳng và rẽ {_direction}"
     _record = YOLO_LABEL_LOOKUP[_norm(_sign_code)]
@@ -603,6 +656,14 @@ for _direction, _sign_code in (("trái", "P.138"), ("phải", "P.139")):
 # Exact aliases for COCO stop sign (never triggers on "Cấm dừng và đỗ xe")
 for _stop_alias in ("stop sign", "dừng lại", "dừng lại (stop)"):
     YOLO_LABEL_LOOKUP[_norm(_stop_alias)] = YOLO_LABEL_LOOKUP[_norm("P.122")]
+
+# Fix 08: generic value families must not be presented as a verified concrete
+# value or paired with a template that shows one specific number.
+for _family_code in ("P.127", "P.115", "P.116", "P.117", "P.118", "P.119", "R.306"):
+    _family_rec = YOLO_LABEL_LOOKUP.get(_norm(_family_code))
+    if _family_rec is not None:
+        _family_rec["requires_value"] = True
+        _family_rec["value_family_only"] = True
 
 
 def resolve_yolo_label(raw_label: str) -> dict[str, Any] | None:

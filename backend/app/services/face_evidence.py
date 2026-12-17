@@ -51,6 +51,107 @@ def _arrow(ink: np.ndarray) -> str:
     return ""
 
 
+def _blue_symbol(white: np.ndarray) -> str:
+    """Distinguish blue-disc arrow variants from plain blue discs and panels.
+
+    The sign face is normalised to 64x64.  R.308b carries a central vertical
+    arrow shaft, an arrowhead at the top, a wide horizontal bar across both
+    sides in the middle-upper half, and a right branch below the bar.  R.308a
+    has the crossing bar much lower, R.301f only has a right arm from an
+    off-centre shaft, and plain blue discs have no such structure.
+    """
+    if white is None or white.shape[:2] != (64, 64):
+        return ""
+    yy, xx = np.ogrid[:64, :64]
+    m = white & (((xx - 31.5) ** 2 + (yy - 31.5) ** 2) <= 26.0 ** 2)
+    count, labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        m.astype(np.uint8)
+    )
+    keep = np.zeros_like(m)
+    for i in range(1, count):
+        if int(stats[i, cv2.CC_STAT_AREA]) >= 8:
+            keep |= labels == i
+    m = keep
+    if not m.any():
+        return ""
+
+    candidates: list[tuple[int, int]] = []
+    for x in range(12, 52):
+        x1, x2 = max(0, x - 2), min(64, x + 3)
+        top = int(m[8:24, x1:x2].any(axis=1).sum())
+        bottom = int(m[36:55, x1:x2].any(axis=1).sum())
+        if top >= 9 and bottom >= 9:
+            score = int(m[8:26, x1:x2].sum() + m[35:56, x1:x2].sum())
+            candidates.append((score, x))
+    if not candidates:
+        return ""
+    _score, shaft = max(candidates)
+
+    left = m[:, :max(0, shaft - 5)].sum(axis=1)
+    right = m[:, min(64, shaft + 6):].sum(axis=1)
+    total = m.sum(axis=1)
+
+    def groups(rows: np.ndarray) -> list[tuple[int, int]]:
+        if len(rows) == 0:
+            return []
+        out: list[tuple[int, int]] = []
+        start = prev = int(rows[0])
+        for value in rows[1:]:
+            y = int(value)
+            if y - prev <= 2:
+                prev = y
+            else:
+                out.append((start, prev))
+                start = prev = y
+        out.append((start, prev))
+        return out
+
+    both = np.where((left >= 3) & (right >= 4) & (total >= 18))[0]
+    bar_groups = groups(both)
+    bar = max(bar_groups, key=lambda g: int(total[g[0]:g[1] + 1].sum())) if bar_groups else None
+    top_ys = np.where(
+        m[:, max(0, shaft - 5):min(64, shaft + 6)].any(axis=1)
+    )[0]
+    top_min = int(top_ys.min()) if len(top_ys) else 99
+
+    if 24 <= shaft <= 37 and top_min <= 16 and bar is not None:
+        y0, y1 = bar
+        bar_center = (y0 + y1) / 2.0
+        bar_width = int(total[y0:y1 + 1].max())
+        bar_height = y1 - y0 + 1
+        below = m[y1 + 1:min(64, y1 + 14), min(64, shaft + 6):]
+        above = m[max(0, y0 - 10):y0, min(64, shaft + 6):]
+        left_below = m[y1 + 1:min(64, y1 + 14), :max(0, shaft - 5)]
+        rb_below = int(below.sum())
+        rb_above = int(above.sum())
+        lb_below = int(left_below.sum())
+        shaft_cols = np.where(m[18:24].sum(axis=0) >= 3)[0]
+        shaft_width = int(len(shaft_cols))
+        head_width = int(m[8:19].sum(axis=1).max())
+        if (
+            24 <= bar_center <= 40
+            and bar_width >= 27
+            and bar_height <= 12
+            and rb_below >= 12
+            and rb_above <= 20
+            and lb_below <= 12
+            and head_width >= shaft_width * 1.35
+        ):
+            return "R.308b"
+        if 41 <= bar_center <= 53 and bar_width >= 28 and rb_above >= 25 and rb_below <= 12:
+            return "R.308a"
+
+    # R.301f: off-centre left shaft with a right-pointing arm only.
+    if 12 <= shaft <= 23 and top_min <= 18:
+        right_rows = np.where((right >= 15) & (left <= 2))[0]
+        arm_groups = groups(right_rows)
+        if arm_groups:
+            arm = max(arm_groups, key=lambda g: int(right[g[0]:g[1] + 1].sum()))
+            if 23 <= (arm[0] + arm[1]) / 2.0 <= 42 and int(right[arm[0]:arm[1] + 1].max()) >= 24:
+                return "R.301f"
+    return ""
+
+
 def inspect_face(crop: np.ndarray) -> FaceEvidence:
     """Return no evidence on small, clipped, noisy or ambiguous contours."""
     if min(crop.shape[:2]) < 32:
@@ -78,7 +179,7 @@ def inspect_face(crop: np.ndarray) -> FaceEvidence:
             if extent > 0.88:
                 return FaceEvidence("blue_panel")
             if 0.69 < extent < 0.84 and 0.83 < w/h < 1.2:
-                return FaceEvidence("blue_disc")
+                return FaceEvidence("blue_disc", _blue_symbol(white))
             continue
         ink = (fv < 130) & (fs < 165)
         if 0.68 < extent < 0.85 and 0.82 < w/h < 1.21:

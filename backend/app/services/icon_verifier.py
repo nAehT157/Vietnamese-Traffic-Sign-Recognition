@@ -30,8 +30,8 @@ ASSET_DIR = Path(__file__).resolve().parents[1] / "assets" / "sign_icons"
 SIZE = 256
 RADIUS = int(SIZE * 0.375)
 SHIFTS = (-4, 0, 4)
-SCORE_MIN = 0.32
-MARGIN_MIN = 0.025
+SCORE_MIN = 0.35
+MARGIN_MIN = 0.06
 MIN_DARK_PIXELS = 60
 DILATE = 2
 
@@ -79,8 +79,10 @@ TARGET_META: dict[str, dict] = {
 FAMILY_CODES = {
     "P.104", "P.110a", "P.111a", "P.112", "P.111",
     "P.103a", "P.103c", "P.105", "P.106a", "P.106b",
-    "P.123a", "P.123b", "P.124a", "P.124b", "P.125",
-    "P.130", "P.131a",
+    "P.107", "P.107a", "P.108", "P.108a",
+    "P.123a", "P.123b",
+    "P.124a", "P.124b", "P.124c", "P.124d", "P.124e", "P.124f",
+    "P.125", "P.130", "P.131a",
 }
 
 _FILES = {
@@ -232,5 +234,9 @@ class IconVerifier:
             "score": round(float(best_score), 3),
             "margin": round(float(margin), 3),
             "runner_up": ranked[1][0] if len(ranked) > 1 else "",
+            "scores": {
+                str(candidate): round(float(score), 4)
+                for candidate, score in ranked
+            },
             "template_data_url": self.thumbs.get(best_code, ""),
         }
