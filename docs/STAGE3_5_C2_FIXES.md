@@ -285,7 +285,15 @@ Ghi chú độ trễ: các lần chạy GPU dao động theo tình trạng máy 
 
 ## 8. Kiểm tra toàn vẹn hash model & dữ liệu cuối
 
-<!--PENDING_INTEGRITY-->
+Nguồn: `preprocessing_output/stage3_5_c2_audit_fixes/integrity_verification.json`, `end_snapshot.json`, `start_snapshot.json`. **9/9 check PASS** (`all_checks_pass=true`):
+
+- **DATA_FREEZE_V3:** SHA256 manifest `preprocessing_output/data_cleaning_v3/DATA_FREEZE_V3_MANIFEST.json` = `a9d066c17e004ed42f9ee5db8d6fc2219506a9cf71e092465f011b2f19426e7d` (đúng expected, không đổi); 8/8 file trong manifest khớp cả SHA256 và kích thước; `clean_det_v3/` và `qcvn257_cls_v9/` có **0** file `.cache`/`.npy`; quét toàn bộ `preprocessing_output/`, `backend/`, `frontend/`, `scripts/`, `dataset/`: **0 file `.cache`/`.npy` mới tạo/ghi đổi từ mốc start_snapshot** (14 file cache cũ từ 10–15/12/2026 có sẵn trước Stage 3.5 được ghi nhận riêng, không do đợt này tạo).
+- **MODEL_FREEZE_V3:** SHA256 manifest `preprocessing_output/stage3_1_model_freeze_onnx/MODEL_FREEZE_V3_MANIFEST.json` = `35aee709ca6885debd33a106f31da7d6eadf7c254b78eab29f3fd96354b3f17a` (đúng expected, không đổi), status `FROZEN`, 12/12 check pass; checkpoint triển khai khớp tuyệt đối SHA256:
+  - `backend/models/best.pt`: `0c1905aca479a2b25679416ac19ba2245053fe393838b228828ad86b15d12618`
+  - `backend/models/best_cls257.pt`: `cf915d69ddc0feb8300a2da211baa7aa27d3f0fcc8bb3b2b1be212cd94ee285a`
+  - `backend/models/best_cls257_prev.pt`: `89df06d9f950f9dc1a38815201d1742341215c0b7e4d662b57514c5f511cf1d6`
+  - ONNX files khớp `MODEL_FREEZE_V3_MANIFEST` (stage = backend_models); `archive_c0_serving` khớp manifest; `best.pt`/`best_cls257.pt`/`metrics.json` không đổi hash so với `start_snapshot.json`.
+- **Mốc code đầu/cuối:** `start_snapshot.json` (gồm `a4_params`, hash 22 tệp code/model/config) và `end_snapshot.json` (cùng khóa + `changed_vs_start`, hash script/test mới, hash checkpoint/manifest, hash bằng chứng cũ `review.csv`, `review.html`, `stage3_4.../full_test_A4.json`, `docs/AUDIT_C2_2026-12-17.md`, `docs/STAGE3_4_REAL_BUGS_AND_C2_TESTS.md`). 9 tệp code có hash khác snapshot đầu: `backend/app/services/vision_engine.py`, `sign_value_reader.py`, `sign_symbol_refiner.py`, `frontend/src/components/detectionLedger.js`, `boxOverlay.js`, `frontend/src/features/dashcamPage.js`, `detectPage.js`, `frontend/src/core/appState.js`, `frontend/index.html`; không có model/dữ liệu/manifest nào đổi.
 
 ## 9. Thay đổi tệp & artifact
 
@@ -298,7 +306,7 @@ Ghi chú độ trễ: các lần chạy GPU dao động theo tình trạng máy 
 - `backend/tests/test_stage3_5_p0_speed_contract.py` (mới): mocked audit statuses/votes + 5 ảnh thật + 3715/4393 + asset positives + API debug on/off/legacy.
 - `backend/tests/test_stage3_5_p1_roi_arbitration.py` (mới): preview 316/700 8/8, decision evidence, ROI/edge, w211a safety + known residual.
 - `backend/tests/test_icon_regression.py`, `backend/tests/test_v7_regressions.py`, `backend/tests/test_fix_02_multiscale_and_verifier.py`: tách assertion an ninh w211a khỏi đúng mã; strict 8/8 cả 316 và 700.
-- Các tệp có hash khác snapshot đầu cần ghi nhận trung thực: `backend/app/services/sign_value_reader.py`, `backend/app/services/sign_symbol_refiner.py`, `frontend/src/features/detectPage.js`, `frontend/src/core/appState.js`, `frontend/index.html` (một phần là thay đổi sẵn có/chuẩn bị P0; không hoàn nguyên; kiểm thử chuỗi đầy đủ xác nhận tương thích). <!--PENDING_CHANGED_FILES-->
+- Các tệp có hash khác snapshot đầu cần ghi nhận trung thực: `backend/app/services/sign_value_reader.py`, `backend/app/services/sign_symbol_refiner.py`, `frontend/src/features/detectPage.js`, `frontend/src/core/appState.js`, `frontend/index.html` (thay đổi sẵn có/chuẩn bị P0 trong working tree; không hoàn nguyên; kiểm thử chuỗi đầy đủ xác nhận tương thích; `end_snapshot.json` ghi đủ before/after hash). Cùng 9 tệp đổi hash so với start_snapshot gồm 4 tệp đã nêu ở 3.1 + 5 tệp này; không có tệp model/dữ liệu/manifest nào đổi.
 - Scripts mới: `scripts/_impl/stage3_5_core.py`, `stage3_5_prepare_baseline.py`, `stage3_5_run_eval.py`, `stage3_5_analyze.py`, `stage3_5_small_bins.py`, `stage3_5_p2_review.py`, `stage3_5_run_backend_tests.py`, `stage3_5_run_node_tests.py`, `stage3_5_verify_integrity.py`, `stage3_5_api_smoke.py`.
 - Báo cáo mới: `docs/STAGE3_5_C2_FIXES.md`.
 
