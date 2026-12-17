@@ -235,6 +235,8 @@ __marimo__/
 /.agents/
 /.codex/
 /.impeccable/
+/PROMPT_OPENCODE_*.md
+scripts/_impl/_tmp_*.py
 
 outputs/
 backend/models/pretrained/
