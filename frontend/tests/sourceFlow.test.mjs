@@ -19,7 +19,7 @@ test("file, clipboard and camera uploads select the YOLO upload path", async () 
     assert.equal(state.source.origin, origin);
     assert.equal(state.source.label, name);
     assert.equal(state.params.detector_mode, "yolo");
-    assert.equal(state.params.yolo_conf, 0.45);
+    assert.equal(state.params.yolo_conf, 0.35);
     assert.ok(state.source.objectUrl);
   }
   selectScene({ id: "urban_no_entry_speed", title: "Cảnh mẫu" }, { run: false });
@@ -52,7 +52,7 @@ test("upload runs multipart POST /api/v1/process with frontend params", async ()
   assert.ok(captured.init.body instanceof FormData);
   const params = JSON.parse(captured.init.body.get("params"));
   assert.equal(params.detector_mode, "yolo");
-  assert.equal(params.yolo_conf, 0.45);
+  assert.equal(params.yolo_conf, 0.35);
   assert.equal(params.fast_stream, undefined);
   assert.ok(captured.init.body.get("image"));
   assert.equal(getState().lastError, "");

@@ -521,13 +521,28 @@ def test_value_family_and_size_guard() -> None:
         assert cross["needs_review"] is True and cross["verified"] is False, cross
         assert cross["confidence"] < 0.98, cross
 
-    # P.130/P.107 and P.124a/P.124d/P.112 keep the YOLO code unless an
-    # independent symbol/matcher verifier fires; strong classifier disagreement
-    # marks review and keeps the detector's own score.
+    # Confident speed codes are not flipped to height/weight classes, and
+    # P.124a/P.124d/P.112 symbol/icon guards keep the YOLO code; strong
+    # classifier disagreement marks review and keeps the detector's own score.
     kept = analyze("P.130", 64, 64, "P.130", 0.95, "P.127-60", 0.95, 0.90)
     assert kept is not None and kept["code"] == "P.130", kept
+
+    # Safe internal-prohibitory branch B: needs very high score/margin or
+    # matcher agreement; symbol guards and icon-family targets stay protected.
+    safe_b = analyze("P.130", 96, 96, "P.130", 0.95, "P.107", 0.99, 0.90)
+    assert safe_b is not None and safe_b["code"] == "P.107", safe_b
+    assert "cls257" in safe_b["bits"], safe_b
+    below_b = analyze("P.130", 96, 96, "P.130", 0.95, "P.107", 0.95, 0.50)
+    assert below_b is not None and below_b["code"] == "P.130", below_b
+    matcher_b = analyze(
+        "P.130", 96, 96, "P.130", 0.95, "P.107", 0.95, 0.50,
+        matcher_result={
+            "best_code": "P.107", "best_score": 0.60, "margin": 0.10,
+            "scores": {"P.130": 0.20, "P.107": 0.60},
+        },
+    )
+    assert matcher_b is not None and matcher_b["code"] == "P.107", matcher_b
     for asset, yolo, cls_code in (
-        ("P.130", "P.130", "P.107"),
         ("P.107", "P.107", "P.130"),
         ("P.124a", "P.124a", "P.124d"),
         ("P.124d", "P.124d", "P.112"),
@@ -538,8 +553,8 @@ def test_value_family_and_size_guard() -> None:
         assert kept["needs_review"] is True and kept["verified"] is False, kept
         assert kept["confidence"] <= 0.80 + 1e-6, kept
 
-    # Independent template evidence may change P.130 -> P.107, but review stays
-    # on and the confidence comes from the matcher score, not the old 0.99.
+    # Strong YOLO+classifier consensus must not be broken by a weak-margin
+    # template matcher override (root-cause P1.1).
     independent = analyze(
         "P.130", 96, 96, "P.130", 0.90, "P.130", 0.99, 0.90,
         matcher_result={
@@ -547,9 +562,20 @@ def test_value_family_and_size_guard() -> None:
             "scores": {"P.130": 0.20, "P.107": 0.60},
         },
     )
-    assert independent is not None and independent["code"] == "P.107", independent
-    assert independent["needs_review"] is True and independent["verified"] is False, independent
-    assert abs(independent["confidence"] - 0.60) < 1e-6, independent
+    assert independent is not None and independent["code"] == "P.130", independent
+    assert "matcher" not in independent.get("bits", []), independent
+
+    # When classifier and YOLO disagree, matcher rescue is still allowed.
+    disagreed = analyze(
+        "P.130", 96, 96, "P.130", 0.90, "P.124c", 0.50, 0.10,
+        matcher_result={
+            "best_code": "P.107", "best_score": 0.60, "margin": 0.10,
+            "scores": {"P.130": 0.20, "P.107": 0.60},
+        },
+    )
+    assert disagreed is not None and disagreed["code"] == "P.107", disagreed
+    assert "matcher" in disagreed.get("bits", []), disagreed
+    assert abs(disagreed["confidence"] - 0.60) < 1e-6, disagreed
 
     # refiner_min_side compares the unpadded source side, not the padded crop.
     no_refine = analyze("P.117", 96, 24, "P.127-30", 0.90, "P.127-30", 0.85, 0.40,
@@ -693,6 +719,22 @@ def test_small_sign_rescue_rule() -> None:
     assert gate(blank, red_white, "P.127-60", "P.127-60", side=20)["accepted"] is False
     assert gate(blank, red_white, "P.127-60", "P.127-60", side=0)["accepted"] is False
     assert gate(blank, red_white, "P.127-60", "P.127-60", fallback=True)["accepted"] is False
+    # Tiny high-confidence YOLO proposal with some sign colour survives even
+    # when the classifier disagrees / is under-confident (review-only path C).
+    yolo_only = gate(
+        blank, red_white, "P.127-60", "P.127-40",
+        score=0.40, margin=0.10, yolo_conf=0.80,
+    )
+    assert yolo_only["accepted"] is True and yolo_only["reason"] == "small_sign_rescue", yolo_only
+    assert yolo_only["rescue"]["path"] == "yolo_confirmed", yolo_only
+    assert gate(
+        blank, red_white, "P.127-60", "P.127-40",
+        score=0.40, margin=0.10, yolo_conf=0.70,
+    )["accepted"] is False
+    assert gate(
+        blank, grey, "P.127-60", "P.127-60",
+        score=0.40, margin=0.10, yolo_conf=0.90,
+    )["accepted"] is False
 
     # Blue-disc path: classifier reads another direction; its score is not used.
     blue_ok = gate(
