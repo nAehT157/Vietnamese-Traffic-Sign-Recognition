@@ -31,7 +31,7 @@ Flask RESTful API Service (backend/app/api/v1_routes.py :5050)
        │
        └──► Phát hiện & phân loại (S4)
               ├─ Detector chính thức: backend/models/best.pt — YOLOv8s, 82 lớp
-              ├─ Classifier tầng 2: backend/models/best_cls257.pt — 344 lớp
+              ├─ Classifier tầng 2: backend/models/best_cls257.pt — 346 lớp
               ├─ OpenCV baseline: tương quan NCC không âm, lọc chặt
               └─ Hybrid: YOLO chính + OpenCV cho cảnh đồ họa QCVN
 ```
@@ -43,7 +43,7 @@ Flask RESTful API Service (backend/app/api/v1_routes.py :5050)
 | Thành phần | Tệp | Lớp | SHA256 |
 |---|---|---:|---|
 | Detector | `backend/models/best.pt` | 82 | `A57EA692A4530A3047D85413E9339B30DC826E19E5BECBDEFCB9D7D9FCAE94EC` |
-| Classifier | `backend/models/best_cls257.pt` | 344 | `89DF06D9F950F9DC1A38815201D1742341215C0B7E4D662B57514C5F511CF1D6` |
+| Classifier | `backend/models/best_cls257.pt` | 346 | `09B5BD8DD87353A602EB0F272F61440257E3F418A687E8B8E2993544343C90E6` |
 
 Không có script nào tự động ghi đè `backend/models/best.pt`. Chỉ `scripts/train_yolo.py --deploy` và `scripts/train_models.py clean-ext --deploy` mới copy checkpoint mới vào vị trí triển khai.
 
@@ -71,7 +71,7 @@ Tại ngưỡng upload `conf=0.45` (vẫn NMS IoU `0.7`, chỉ detector): precis
 
 ### 2.2. Pipeline upload thực tế
 
-Pipeline upload dùng `conf=0.45`, **NMS IoU `0.45`**, tiling/multiscale, classifier 344 lớp và fallback QCVN. Vì khác cấu hình và có thêm hậu xử lý, số liệu pipeline upload được báo cáo **riêng**, không trộn với benchmark detector:
+Pipeline upload dùng `conf=0.45`, **NMS IoU `0.45`**, tiling/multiscale, classifier 346 lớp và fallback QCVN. Vì khác cấu hình và có thêm hậu xử lý, số liệu pipeline upload được báo cáo **riêng**, không trộn với benchmark detector:
 
 - Toàn bộ 581 ảnh: detection recall `0.2039`, E2E recall `0.1711`, precision `0.5712`; nhóm verified E2E `0.1303`.
 - Nguyên nhân chính: **886/1712 GT box** có cạnh ngắn <20 px, trong khi pipeline chủ động loại box <20 px; trên subset GT ≥20 px, detection recall là `0.4019`, E2E `0.3402`.

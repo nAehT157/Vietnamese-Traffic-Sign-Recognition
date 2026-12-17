@@ -8,7 +8,7 @@ Tài liệu này chốt **cấu hình nào sinh ra con số nào**. Mọi báo c
 |---|---|---|
 | Detector chính thức | `backend/models/best.pt` | `A57EA692A4530A3047D85413E9339B30DC826E19E5BECBDEFCB9D7D9FCAE94EC` |
 | Bản sao đối chiếu | `backend/models/best_backup_old.pt` | `A57EA692A4530A3047D85413E9339B30DC826E19E5BECBDEFCB9D7D9FCAE94EC` |
-| Classifier tầng 2 | `backend/models/best_cls257.pt` | `89DF06D9F950F9DC1A38815201D1742341215C0B7E4D662B57514C5F511CF1D6` |
+| Classifier tầng 2 | `backend/models/best_cls257.pt` | `09B5BD8DD87353A602EB0F272F61440257E3F418A687E8B8E2993544343C90E6` |
 
 `backend/models/metrics.json` chỉ được backend trả về khi `model.sha256` khớp hash thực tế của checkpoint đang nạp. Nếu không khớp, `/api/v1/bootstrap` trả `trained_metrics=null` và `trained_metrics_status.state` là `mismatch`/`legacy`/`unverified`.
 
@@ -59,7 +59,7 @@ Bảng `upload` của compare report dùng `conf=0.45` nhưng vẫn **NMS IoU 0.
   - `agnostic_nms=True`
   - Bilateral + CLAHE như giao diện
   - Tiling/multiscale mặc định của `process_frame`
-  - Classifier 344 lớp + fallback QCVN
+  - Classifier 346 lớp + fallback QCVN
 - Đầu ra: `preprocessing_output/upload_pipeline_eval_final_review_v2.json` + báo cáo tổng hợp `docs/UPLOAD_PIPELINE_ABLATION.md`.
 - Đo end-to-end theo mã QCVN: một GT chỉ được tính TP khi box khớp IoU ≥ 0.5 **và** mã trả về trùng mã GT.
 
