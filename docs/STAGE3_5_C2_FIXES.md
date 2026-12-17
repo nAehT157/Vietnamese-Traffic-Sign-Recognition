@@ -184,8 +184,8 @@ Nguồn: `small_bins_debug_summary.json` (chạy debug trên đúng 364 ảnh/77
 | 8–<12 px | 120 | 106 | 0 | 106 | 2 | 0 | 0 | 0 | 0 | 103 | 103 | 0 | 17 | 0 | 0 | 103 |
 | 12–<20 px | 162 | 158 | 1 | 158 | 0 | 1 | 0 | 0 | 0 | 150 | 150 | 0 | 12 | 10 | 0 | 140 |
 | 20–<30 px | 123 | 121 | 27 | 121 | 0 | 27 | 0 | 0 | 0 | 108 | 105 | 3 | 15 | 98 | 1 | 9 |
-| ≥30 px | 295 | 288 | 137 | 288 | 0 | 141 | 0 | 0 | 1 | 274 | 263 | 11 | 21 | 232 | 4 | 38 |
-| **Tổng** | **772** | **713** | **165** | **713** | **42** | **169** | **0** | **0** | **1** | **651** | **637** | **14** | **121** | **340** | **5** | **306** |
+| ≥30 px | 295 | 288 | 137 | 288 | 0 | 141 | 0 | 1 | 1 | 274 | 263 | 11 | 21 | 232 | 4 | 38 |
+| **Tổng** | **772** | **713** | **165** | **713** | **42** | **169** | **0** | **1** | **1** | **651** | **637** | **14** | **121** | **340** | **5** | **306** |
 
 Đối chiếu: `final_matched_gt=651`, `TP=637`, `wrong=14`, `missed=121` trùng khớp hoàn toàn `final_summary.json` val_fixed; `verified_tp=340`, `verified_wrong=5` trùng khớp. Nhóm `<8` bị loại kích thước 40 box (`box_too_small`), không có box nào được verified; nhóm `8–<12` bị loại kích thước 2, còn lại chủ yếu review/không verified. Stage 3.5 **không đổi ngưỡng lọc kích thước/NMS/màu/classifier** toàn cục; các thay đổi P1 chỉ phân xử mã trong cùng họ nên phân bố trên giữ nguyên và val/negatives ủng hộ việc giữ nguyên (không có verified sai mới).
 
@@ -231,7 +231,7 @@ Từ `p2_crop_coverage.json` (train_real / val_real là crop thật `kind=real`,
 | W.203b | 73 | 12 | 18 / 4 | 25 / 6 | 42 | 0 | Có thật khá |
 | W.203c | 115 | 27 | 53 / 9 | 25 / 6 | 54 | 0 | Có thật tốt (nhưng asset đơn vẫn nhầm W.233) |
 
-- Ngoài bảng trên: `R.122` chỉ synthetic compose (130 train/6 val) trong cls_v9; các biến thể trị số `R.306*` (gồm `R.306-60`), `P.115*` (gồm `P.115-3t`), `P.118*` (gồm `P.118-3.0m`) cũng chỉ synthetic compose 130 train/6 val mỗi lớp, không có crop thật. `classes_missing_data.train_no_real_crop` của manifest cls_v9 có <!--PENDING_TRAIN_NO_REAL_COUNT--> lớp; val_no_real_crop <!--PENDING_VAL_NO_REAL_COUNT--> lớp.
+- Ngoài bảng trên: `R.122` chỉ synthetic compose (130 train/6 val) trong cls_v9; các biến thể trị số `R.306*` (gồm `R.306-60`), `P.115*` (gồm `P.115-3t`), `P.118*` (gồm `P.118-3.0m`) cũng chỉ synthetic compose 130 train/6 val mỗi lớp, không có crop thật. `classes_missing_data.train_no_real_crop` của manifest cls_v9 có 268 lớp; val_no_real_crop 268 lớp (chỉ synthetic compose/synthetic khác).
 - Các lớp `R.308b`, `W.211a` và 13 lớp nhóm `<zero-real>` ở trên là gốc của lỗi P1 còn lại (`w211a`→W.221a; asset `R.301a/b/c/e/h`, `W.201c/d`, `W.203c`); cần dữ liệu thật, không thể sửa bền bằng luật theo fixture.
 
 ### 5.3. Đề xuất kế hoạch bổ sung (trong `p2_supplement_plan.json`)
