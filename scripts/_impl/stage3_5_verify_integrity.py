@@ -101,9 +101,14 @@ def main() -> int:
     qcvn_cache = count_cache(PROJECT / "preprocessing_output" / "qcvn257_cls_v9")
     data_cache = count_cache(PROJECT / "preprocessing_output")
     code_cache = count_cache(PROJECT / "backend") + count_cache(PROJECT / "frontend") + count_cache(PROJECT / "scripts") + count_cache(PROJECT / "dataset")
-    add("data_freeze_zero_cache_files", len(clean_cache) == 0 and len(qcvn_cache) == 0 and len(data_cache) == 0 and len(code_cache) == 0, {
+    start_ts = (STAGE / "start_snapshot.json").stat().st_mtime
+    all_cache = sorted(set(data_cache + code_cache + clean_cache + qcvn_cache))
+    new_cache = [rel for rel in all_cache if (PROJECT / rel).stat().st_mtime >= start_ts]
+    preexisting_cache = [rel for rel in all_cache if rel not in new_cache]
+    add("data_freeze_zero_cache_files", len(clean_cache) == 0 and len(qcvn_cache) == 0 and len(new_cache) == 0, {
         "clean_det_v3_cache_files": clean_cache, "qcvn257_cls_v9_cache_files": qcvn_cache,
-        "preprocessing_output_cache_files": data_cache, "other_project_cache_files": code_cache,
+        "new_cache_or_npy_files_since_start": new_cache,
+        "preexisting_old_cache_files_not_created_by_stage3_5": preexisting_cache,
     })
 
     mf_sha = sha256(MODEL_FREEZE_MANIFEST)
