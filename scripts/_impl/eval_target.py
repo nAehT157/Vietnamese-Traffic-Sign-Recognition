@@ -172,6 +172,11 @@ def choose_eval_target(
         "eval_yaml": str(eval_yaml),
         "split": split,
         "reason": reason,
+        "reporting_contract": {
+            "all_gt_and_sign_only_tables": True,
+            "non_sign_model_class_ids": [54, 55],
+            "ignore_rule": "drop IDs 54/55 after 1-1 matching by model_class_id; keep ID 22 W.209; warn when gt_ids missing",
+        },
         "class_names": eval_names,
         "class_order_ok": class_order_ok,
         "class_mismatch": (

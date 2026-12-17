@@ -67,7 +67,13 @@ from app.domain.sign_registry import resolve_class, resolve_yolo_label  # noqa: 
 from app.services.vision_engine import TrafficSignVisionEngine  # noqa: E402
 from scripts._impl.build_clean_ext_dataset import _image_size, _valid_boxes  # noqa: E402
 from scripts._impl.eval_target import _label_for, _resolve_entries  # noqa: E402
-from scripts._impl.real_eval_common import box_iou, greedy_match  # noqa: E402
+from scripts._impl.fix06_eval_context import build_eval_context  # noqa: E402
+from scripts._impl.real_eval_common import (  # noqa: E402
+    NON_SIGN_MODEL_CLASS_IDS,
+    box_iou,
+    greedy_match,
+    missing_gt_ids_warning,
+)
 
 FOCUS_NAMES = ("0388.jpg", "0389.jpg", "0390.jpg", "0391.jpg", "0395.jpg", "0617.jpg")
 BIN_EDGES = (12.0, 20.0, 30.0)
@@ -115,6 +121,7 @@ UPLOAD_PARAMS = {
     "blur_kernel": 1,
     "brightness_shift": 0,
     "rotate_deg": 0,
+    "fast_stream": False,
     "review_conf": 0.55,
     "enable_tiling": True,
     "enable_multiscale": True,
@@ -125,6 +132,10 @@ UPLOAD_PARAMS = {
     "code_override_mode": "yolo_only",
     "refiner_min_side": 48,
     "min_box_side": 8,
+    # Kept explicit so the historical Stage 3.2 UPLOAD_PARAMS preset and the
+    # archive_c0_serving regression fixture stay bit-for-bit on the legacy
+    # 0.45 operating point after Stage 3.3 enabled its default gate for C2.
+    "low_conf_cls_gate": False,
 }
 
 
@@ -171,8 +182,9 @@ def gt_for(image: Path, names: list[str]) -> dict:
         ]
         boxes.append(box)
         name = names[cid] if 0 <= cid < len(names) else f"class {cid}"
-        codes.append(str(resolve_class(name, cid).get("code") or f"CLS-{cid:02d}"))
-        ids.append(int(cid))
+        meta = resolve_class(name, cid)
+        codes.append(str(meta.get("code") or f"CLS-{cid:02d}"))
+        ids.append(int(meta.get("model_class_id", cid)))
         sizes.append(float(min(box[2] - box[0], box[3] - box[1])))
     return {"boxes": boxes, "codes": codes, "ids": ids, "sizes": sizes, "size_px": size}
 
@@ -788,6 +800,194 @@ def _evaluate_final(gt: dict, detections: list[dict]) -> dict:
     }
 
 
+def _evaluate_sign_only_row(gt: dict, detections: list[dict], final: dict) -> dict:
+    """Build the per-image sign-only table from the all-GT 1-1 matching.
+
+    ID 54/55 (real traffic lights) are dropped *after* the all-GT greedy match
+    using ``gt["ids"]`` (model_class_id), never by filtering the shared label
+    string ``W.209``.  A detection matched to an ignored light GT is ignored
+    from the scored detection denominator too; ID 22 remains a real sign.
+    """
+    gt_ids = list(gt.get("ids") or gt.get("gt_ids") or [])
+    n_gt_all = len(gt.get("boxes") or [])
+    if len(gt_ids) != n_gt_all:
+        warning = missing_gt_ids_warning([{
+            "image": gt.get("image") or gt.get("name") or "?",
+            "gt_ids": gt_ids if len(gt_ids) == n_gt_all else None,
+        }])
+        return {
+            "available": False,
+            "warning": warning or f"missing gt_ids: {len(gt_ids)} ids for {n_gt_all} boxes",
+        }
+    ignored_gt = {
+        gi for gi, cid in enumerate(gt_ids)
+        if int(cid) in NON_SIGN_MODEL_CLASS_IDS
+    }
+    if "pairs" in final:
+        pairs_all = list(final.get("pairs") or [])
+    else:
+        det_boxes = [list(map(float, d.get("bbox_px") or [0, 0, 0, 0])) for d in detections]
+        pairs_all = greedy_match(gt.get("boxes") or [], det_boxes, iou_thr=0.5)
+    pairs = [(gi, di) for gi, di in pairs_all if gi not in ignored_gt]
+    ignored_matched_dets = {di for gi, di in pairs_all if gi in ignored_gt}
+    pair_by_gt = {gi: di for gi, di in pairs}
+    bins = {label: {"gt": 0, "matched": 0, "tp": 0, "wrong": 0, "missed": 0} for label in BIN_LABELS}
+    by_class: dict[str, dict[str, int]] = {}
+    tp = wrong = 0
+    for gi, code in enumerate(gt["codes"]):
+        if gi in ignored_gt:
+            continue
+        size = float(gt["sizes"][gi])
+        bin_label = BIN_LABELS[_bin_index(size)]
+        bins[bin_label]["gt"] += 1
+        entry = by_class.setdefault(
+            str(code), {"gt": 0, "matched": 0, "tp": 0, "wrong": 0, "missed": 0}
+        )
+        entry["gt"] += 1
+        di = pair_by_gt.get(gi)
+        if di is None:
+            bins[bin_label]["missed"] += 1
+            entry["missed"] += 1
+            continue
+        bins[bin_label]["matched"] += 1
+        entry["matched"] += 1
+        pred = str(detections[di].get("code") or "")
+        if pred == str(code):
+            tp += 1
+            bins[bin_label]["tp"] += 1
+            entry["tp"] += 1
+        else:
+            wrong += 1
+            bins[bin_label]["wrong"] += 1
+            entry["wrong"] += 1
+    n_gt = n_gt_all - len(ignored_gt)
+    scored_det = len(detections) - len(ignored_matched_dets)
+    matched = len(pairs)
+    summary = {
+        "gt": n_gt,
+        "det": scored_det,
+        "matched": matched,
+        "tp": tp,
+        "wrong": wrong,
+        "missed": n_gt - matched,
+        "spurious": scored_det - matched,
+        "ignored_gt_boxes": len(ignored_gt),
+        "ignored_detections": len(ignored_matched_dets),
+    }
+    keep = {
+        i for i, d in enumerate(detections)
+        if bool(d.get("verified")) and not bool(d.get("needs_review"))
+    }
+    pairs_v_all = [(gi, di) for gi, di in pairs_all if di in keep]
+    pairs_v = [(gi, di) for gi, di in pairs_v_all if gi not in ignored_gt]
+    ignored_v = [di for gi, di in pairs_v_all if gi in ignored_gt]
+    v_tp = sum(
+        1 for gi, di in pairs_v
+        if str(detections[di].get("code") or "") == str(gt["codes"][gi])
+    )
+    v_det = len(keep) - len(ignored_v)
+    v_matched = len(pairs_v)
+    verified = {
+        "gt": n_gt,
+        "det": v_det,
+        "matched": v_matched,
+        "tp": v_tp,
+        "wrong": v_matched - v_tp,
+        "missed": n_gt - v_matched,
+        "spurious": v_det - v_matched,
+    }
+    return {
+        "available": True,
+        "ignored_gt_boxes": len(ignored_gt),
+        "ignored_detections": len(ignored_matched_dets),
+        "summary": summary,
+        "verified": verified,
+        "bins": bins,
+        "by_class": [
+            {"code": code, **vals}
+            for code, vals in sorted(by_class.items(), key=lambda kv: (-kv[1]["gt"], kv[0]))
+        ],
+    }
+
+
+def _aggregate_sign_only_rows(rows: list[dict]) -> tuple[dict, dict, dict]:
+    """Aggregate per-row sign-only tables; explicitly warn if gt_ids is absent."""
+    missing_gt_ids = [
+        str(row.get("image") or "?")
+        for row in rows
+        if not (row.get("sign_only") or {}).get("available")
+    ]
+    warnings = []
+    if missing_gt_ids:
+        preview = ", ".join(missing_gt_ids[:5]) + ("…" if len(missing_gt_ids) > 5 else "")
+        warnings.append(
+            f"Thiếu gt_ids ở {len(missing_gt_ids)} ảnh ({preview}); bảng sign-only "
+            "chỉ tổng hợp các ảnh có model_class_id và được đánh dấu incomplete. "
+            "Không lọc theo chuỗi W.209."
+        )
+    totals = Counter()
+    verified = Counter()
+    bins = {label: {"gt": 0, "matched": 0, "tp": 0, "wrong": 0, "missed": 0} for label in BIN_LABELS}
+    by_class: dict[str, dict[str, int]] = {}
+    valid_rows = 0
+    for row in rows:
+        table = row.get("sign_only") or {}
+        if not table.get("available"):
+            continue
+        valid_rows += 1
+        totals.update(table["summary"])
+        verified.update(table["verified"])
+        for label in BIN_LABELS:
+            for key in bins[label]:
+                bins[label][key] += int(table["bins"][label][key])
+        for item in table["by_class"]:
+            entry = by_class.setdefault(
+                str(item["code"]), {"gt": 0, "matched": 0, "tp": 0, "wrong": 0, "missed": 0}
+            )
+            for key in entry:
+                entry[key] += int(item[key])
+    n_gt = totals["gt"]
+    n_det = totals["det"]
+    summary = {
+        "scope": "sign_only",
+        "images": len(rows),
+        "available": len(missing_gt_ids) == 0,
+        "complete": len(missing_gt_ids) == 0,
+        "ignored_model_class_ids": sorted(NON_SIGN_MODEL_CLASS_IDS),
+        "ignored_gt_ids_rule": (
+            "Bỏ GT ID 54/55 sau ghép 1-1 toàn ảnh theo model_class_id; giữ ID 22 "
+            "(W.209 thật); detection khớp GT bị bỏ cũng không tính spurious."
+        ),
+        "warning": warnings[0] if warnings else "",
+        "warnings": warnings,
+        "missing_gt_ids_images": missing_gt_ids,
+        **dict(totals),
+        "detection_recall": round(totals["matched"] / n_gt, 4) if n_gt else None,
+        "classification_acc": round(totals["tp"] / totals["matched"], 4) if totals["matched"] else None,
+        "end_to_end_recall": round(totals["tp"] / n_gt, 4) if n_gt else None,
+        "precision": round(totals["tp"] / n_det, 4) if n_det else None,
+        "bins": bins,
+        "by_class": [
+            {"code": code, **vals}
+            for code, vals in sorted(by_class.items(), key=lambda kv: (-kv[1]["gt"], kv[0]))
+        ],
+    }
+    v_gt = verified["gt"]
+    v_det = verified["det"]
+    verified_summary = {
+        "scope": "sign_only",
+        "images": len(rows),
+        "ignored_model_class_ids": sorted(NON_SIGN_MODEL_CLASS_IDS),
+        **dict(verified),
+        "detection_recall": round(verified["matched"] / v_gt, 4) if v_gt else None,
+        "classification_acc": round(verified["tp"] / verified["matched"], 4) if verified["matched"] else None,
+        "end_to_end_recall": round(verified["tp"] / v_gt, 4) if v_gt else None,
+        "precision": round(verified["tp"] / v_det, 4) if v_det else None,
+    }
+    meta = {"rows_with_sign_only": valid_rows, "missing_gt_ids_images": missing_gt_ids}
+    return summary, verified_summary, meta
+
+
 def _build_stage_props(entries: list[dict]) -> dict[str, list[dict]]:
     yolo_pass = [
         e for e in entries
@@ -1066,6 +1266,7 @@ def main() -> None:
         }
         final = _evaluate_final(gt, detections)
         final["gt_codes"] = gt["codes"]
+        sign_only_row = _evaluate_sign_only_row(gt, detections, final)
         row = {
             "image": image.name,
             "size_px": gt["size_px"],
@@ -1080,9 +1281,13 @@ def main() -> None:
                 for stage in STAGE_ORDER
             },
             "final": {k: v for k, v in final.items() if k not in ("status", "pairs", "pair_by_gt", "matched_det", "gt_codes")},
+            "sign_only": sign_only_row,
             "detections": [
                 {
                     "code": d.get("code"),
+                    "model_class_id": d.get("model_class_id", d.get("class_id")),
+                    "class_id": d.get("class_id"),
+                    "has_template": d.get("has_template"),
                     "bbox_px": d.get("bbox_px"),
                     "confidence": d.get("confidence"),
                     "verified": d.get("verified"),
@@ -1149,7 +1354,9 @@ def main() -> None:
         for key, value in row["rejections"].items():
             rejected[key] += value
 
-    final_stage = stages_summary[-1]
+    final_stage = {**stages_summary[-1], "scope": "all_gt"}
+    sign_only_summary, sign_only_verified_summary, sign_only_meta = _aggregate_sign_only_rows(rows)
+    evaluation_warnings = list(sign_only_summary.get("warnings") or [])
     verified_rows = []
     for row in rows:
         dets = [d for d in row["detections"] if bool(d.get("verified")) and not bool(d.get("needs_review"))]
@@ -1198,6 +1405,8 @@ def main() -> None:
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "mode": "upload-pipeline-ablation",
         "split": args.split,
+        "evaluation_scope": "all_gt_and_sign_only_tables",
+        "warnings": evaluation_warnings,
         "dataset": {
             "yaml": str(data_path),
             "root": str(root),
@@ -1215,10 +1424,23 @@ def main() -> None:
             "stage_titles": STAGE_TITLES,
             "bins": list(BIN_LABELS),
             "match_iou": 0.5,
+            "matching_policy": (
+                "one-to-one greedy by IoU>=0.5 descending; equal IoU keeps earlier "
+                "insertion order (lower GT index, then lower detection index)"
+            ),
             "nms_iou": params.get("yolo_iou"),
             "conf": params.get("yolo_conf"),
             "device": detector_device,
         },
+        "evaluation_context": build_eval_context(
+            data_yaml=data_path,
+            params=params,
+            split=args.split,
+            device=detector_device,
+            detector_path=engine.yolo_model_path,
+            classifier_path=engine.cls_model_path,
+            image_list=[p.name for p in images],
+        ),
         "inference": {
             "detector_device": detector_device,
             "fallback_images": fallback_images,
@@ -1228,7 +1450,20 @@ def main() -> None:
         },
         "elapsed_ms": round(elapsed * 1000, 1),
         "ms_per_image": round(elapsed * 1000 / max(1, len(images)), 1),
+        # `stages` / `final_stage` retain the existing all-GT table.  The
+        # sign-only table is explicitly separate and uses model_class_id
+        # (54/55) after 1-1 matching, never the shared W.209 string.
         "stages": stages_summary,
+        "all_gt_summary": final_stage,
+        "sign_only_summary": sign_only_summary,
+        "sign_only_verified_summary": sign_only_verified_summary,
+        "evaluation_tables": {
+            "all_gt": final_stage,
+            "sign_only": sign_only_summary,
+            "all_gt_verified": verified_summary,
+            "sign_only_verified": sign_only_verified_summary,
+        },
+        "sign_only_meta": sign_only_meta,
         "transitions": gt_transitions,
         "verified_summary": verified_summary,
         "rejections": dict(rejected.most_common()),
@@ -1250,8 +1485,10 @@ def main() -> None:
         ],
         "negatives": negatives,
         "notes": [
+            "Báo cáo có 2 bảng tách biệt: all_gt_summary (mọi GT) và sign_only_summary (bỏ GT model_class_id 54/55 sau ghép 1-1 toàn ảnh; giữ ID 22 W.209).",
             "Một GT chỉ được tính TP khi box khớp IoU>=0.5 và mã trả về trùng mã GT.",
             "Ghép 1-1 trên toàn ảnh trước khi chia nhóm kích thước.",
+            "Nếu thiếu gt_ids, sign_only_summary.available=false và warnings ghi rõ lý do; không lọc theo chuỗi W.209.",
             "rejections đếm số lần một đề xuất bị loại, không phải số biển mất; dùng transitions để đọc mất box.",
             "Các ảnh 0388/0389/0390/0391/0395/0617 chỉ để kiểm tra hồi quy, không dùng chọn ngưỡng.",
         ],
@@ -1283,8 +1520,12 @@ def main() -> None:
     print(json.dumps({
         "split": args.split,
         "images": len(rows),
+        "all_gt": final_stage,
+        "sign_only": sign_only_summary,
         "final": final_stage,
-        "verified": verified_summary,
+        "verified_all_gt": verified_summary,
+        "verified_sign_only": sign_only_verified_summary,
+        "warnings": evaluation_warnings,
         "ms_per_image": payload["ms_per_image"],
         "negatives": None if negatives is None else {
             "images": negatives["images"],

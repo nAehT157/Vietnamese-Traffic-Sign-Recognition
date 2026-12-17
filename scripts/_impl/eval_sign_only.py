@@ -31,9 +31,17 @@ sys.path.insert(0, str(PROJECT / "backend"))
 from app.domain.sign_registry import resolve_class  # noqa: E402
 from scripts._impl.build_clean_ext_dataset import _image_size, _valid_boxes  # noqa: E402
 from scripts._impl.eval_target import _label_for  # noqa: E402
-from scripts._impl.real_eval_common import greedy_match  # noqa: E402
+from scripts._impl.fix06_eval_context import (  # noqa: E402
+    recompute_context_for_payload,
+    validate_saved_payload,
+)
+from scripts._impl.real_eval_common import (  # noqa: E402
+    NON_SIGN_MODEL_CLASS_IDS,
+    greedy_match,
+    missing_gt_ids_warning,
+)
 
-IGNORE_IDS = {54, 55}
+IGNORE_IDS = set(NON_SIGN_MODEL_CLASS_IDS)
 
 
 def gt_for(image: Path, names: list[str]):
@@ -47,9 +55,10 @@ def gt_for(image: Path, names: list[str]):
             (cx + bw / 2) * size[0], (cy + bh / 2) * size[1],
         ]
         name = names[cid] if 0 <= cid < len(names) else f"class {cid}"
+        meta = resolve_class(name, cid)
         boxes.append(box)
-        codes.append(str(resolve_class(name, cid).get("code") or f"CLS-{cid:02d}"))
-        ids.append(int(cid))
+        codes.append(str(meta.get("code") or f"CLS-{cid:02d}"))
+        ids.append(int(meta.get("model_class_id", cid)))
         sizes.append(float(min(box[2] - box[0], box[3] - box[1])))
     return boxes, codes, ids, sizes
 
@@ -59,9 +68,39 @@ def main() -> None:
     parser.add_argument("--eval-json", required=True)
     parser.add_argument("--out-json", required=True)
     parser.add_argument("--ignore-ids", default="54,55")
+    parser.add_argument("--allow-param-diff", action="append", default=[])
+    parser.add_argument("--allow-context-diff", action="append", default=[])
     args = parser.parse_args()
     ignore = {int(x) for x in args.ignore_ids.split(",") if x.strip()}
     payload = json.loads(Path(args.eval_json).read_text(encoding="utf-8"))
+    validation = validate_saved_payload(
+        payload,
+        allowed_param_diffs=args.allow_param_diff,
+        allowed_context_diffs=args.allow_context_diff,
+    )
+    if not validation["ok"]:
+        blocked = {
+            "blocked": True,
+            "mode": "sign-only-rescore-blocked",
+            "source_eval_json": str(args.eval_json),
+            "compatibility": {
+                "ok": False,
+                "blockers": validation["blockers"],
+                "warnings": validation["warnings"],
+                "param_diffs": validation["param_diffs"],
+                "context_diffs": validation["context_diffs"],
+            },
+            "note": (
+                "Fix 06 guard: saved eval JSON lacks a matching evaluation_context "
+                "(flags/model/manifest/code version). Comparison/re-score blocked; "
+                "old files were not modified."
+            ),
+        }
+        out_path = Path(args.out_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(blocked, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps({"blocked": True, "blockers": validation["blockers"]}, ensure_ascii=False))
+        raise SystemExit(2)
     data = yaml.safe_load(Path(payload["dataset"]["yaml"]).read_text(encoding="utf-8"))
     names = data["names"]
     root = Path(payload["dataset"]["root"])
@@ -70,6 +109,9 @@ def main() -> None:
         images=0, gt=0, ignored_gt=0, det=0, scored_det=0, ignored_det=0,
         matched=0, tp=0, wrong=0, missed=0, spurious=0,
     )
+    all_gt_totals = dict(
+        images=0, gt=0, det=0, matched=0, tp=0, wrong=0, missed=0, spurious=0,
+    )
     verified = dict(
         images=0, gt=0, det=0, scored_det=0, ignored_det=0, matched=0,
         tp=0, wrong=0, missed=0, spurious=0,
@@ -77,13 +119,33 @@ def main() -> None:
     review_det = 0
     by_class: dict[str, dict] = {}
     rows = []
+    gt_ids_mismatch: list[str] = []
     for row in payload["images"]:
         image = root / split / "images" / row["image"]
         boxes, codes, ids, sizes = gt_for(image, names)
+        if row.get("gt_ids"):
+            try:
+                stored_ids = [int(v) for v in row["gt_ids"]]
+            except (TypeError, ValueError):
+                stored_ids = []
+            if stored_ids != ids:
+                gt_ids_mismatch.append(str(row["image"]))
         dets = row.get("detections") or []
-        det_boxes = [d.get("bbox_px") for d in dets if d.get("bbox_px")]
+        det_boxes = [list(map(float, d.get("bbox_px") or [0, 0, 0, 0])) for d in dets]
         # Match against EVERY valid GT first, then apply ignore bookkeeping.
         pairs_all = greedy_match(boxes, det_boxes, iou_thr=0.5)
+        all_tp = sum(
+            1 for gi, di in pairs_all
+            if str(dets[di].get("code") or "") == codes[gi]
+        )
+        all_gt_totals["images"] += 1
+        all_gt_totals["gt"] += len(codes)
+        all_gt_totals["det"] += len(dets)
+        all_gt_totals["matched"] += len(pairs_all)
+        all_gt_totals["tp"] += all_tp
+        all_gt_totals["wrong"] += len(pairs_all) - all_tp
+        all_gt_totals["missed"] += len(codes) - len(pairs_all)
+        all_gt_totals["spurious"] += len(dets) - len(pairs_all)
         ignored_gt_idx = {gi for gi, cid in enumerate(ids) if int(cid) in ignore}
         pairs = [(gi, di) for gi, di in pairs_all if gi not in ignored_gt_idx]
         ignored_matched_dets = {di for gi, di in pairs_all if gi in ignored_gt_idx}
@@ -158,6 +220,14 @@ def main() -> None:
     scored_det = totals["scored_det"]
     v_gt = verified["gt"]
     v_scored = verified["scored_det"]
+    all_gt_summary = {
+        "scope": "all_gt",
+        **all_gt_totals,
+        "detection_recall": round(all_gt_totals["matched"] / all_gt_totals["gt"], 4) if all_gt_totals["gt"] else None,
+        "classification_acc": round(all_gt_totals["tp"] / all_gt_totals["matched"], 4) if all_gt_totals["matched"] else None,
+        "end_to_end_recall": round(all_gt_totals["tp"] / all_gt_totals["gt"], 4) if all_gt_totals["gt"] else None,
+        "precision": round(all_gt_totals["tp"] / all_gt_totals["det"], 4) if all_gt_totals["det"] else None,
+    }
     verified_summary = {
         **verified,
         "detection_recall": round(verified["matched"] / v_gt, 4) if v_gt else None,
@@ -165,10 +235,26 @@ def main() -> None:
         "end_to_end_recall": round(verified["tp"] / v_gt, 4) if v_gt else None,
         "precision": round(verified["tp"] / v_scored, 4) if v_scored else None,
     }
+    warnings = []
+    missing_warning = missing_gt_ids_warning(payload.get("images") or [])
+    if missing_warning:
+        warnings.append(missing_warning)
+    if gt_ids_mismatch:
+        warnings.append(
+            f"gt_ids lưu trong eval JSON khác nhãn hiện tại ở {len(gt_ids_mismatch)} ảnh; "
+            "sign-only dùng model_class_id đọc lại từ file nhãn (không lọc theo W.209)."
+        )
     out = {
         "source_eval_json": str(args.eval_json),
         "split": split,
         "ignored_gt_ids": sorted(ignore),
+        "ignored_model_class_ids": sorted(ignore),
+        "missing_gt_ids_images": [
+            str(row.get("image")) for row in (payload.get("images") or [])
+            if not row.get("gt_ids")
+        ],
+        "gt_ids_mismatch_images": gt_ids_mismatch,
+        "warnings": warnings,
         "note": (
             "All valid GT boxes matched one-to-one first; then GT IDs 54/55 are ignored: "
             "their GT rows are excluded from denominators/classification and detections "
@@ -176,8 +262,21 @@ def main() -> None:
             "(W.209) is retained. Original all-GT JSON is unchanged."
         ),
         "ignored_id22_retained": 22 not in ignore,
+        "evaluation_context": recompute_context_for_payload(payload),
+        "compatibility": {
+            "ok": True,
+            "warnings": validation["warnings"],
+            "param_diffs": validation["param_diffs"],
+            "context_diffs": validation["context_diffs"],
+        },
+        "evaluation_tables": {
+            "all_gt": all_gt_summary,
+            "sign_only": {},  # filled below with the sign-only summary
+        },
+        "all_gt_summary": all_gt_summary,
         "summary": {
             **totals,
+            "scope": "sign_only",
             "detection_recall": round(totals["matched"] / gt, 4) if gt else None,
             "classification_acc": round(totals["tp"] / totals["matched"], 4) if totals["matched"] else None,
             "end_to_end_recall": round(totals["tp"] / gt, 4) if gt else None,
@@ -192,6 +291,7 @@ def main() -> None:
         ],
         "images": rows,
     }
+    out["evaluation_tables"]["sign_only"] = out["summary"]
     out_path = Path(args.out_json)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

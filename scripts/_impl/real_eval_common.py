@@ -36,6 +36,25 @@ PROPOSALS_DIR = EVAL_DIR / "proposals"
 BUNDLE_NAME = "labels_bundle.json"
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
+# Detector model_class_id values for real traffic-light heads ("Đèn xanh" /
+# "Đèn đỏ").  They share the legacy label string W.209 with ID 22 in the old
+# catalog, so evaluation must ignore them by model_class_id (after 1-1
+# matching), never by filtering the string "W.209" (which would also drop the
+# real warning sign ID 22).
+NON_SIGN_MODEL_CLASS_IDS = frozenset({54, 55})
+
+
+def missing_gt_ids_warning(rows: list[dict[str, Any]], field: str = "gt_ids") -> str:
+    """Return an explicit warning when evaluation rows lack model class IDs."""
+    missing = [str(row.get("image") or "?") for row in rows if not row.get(field)]
+    if not missing:
+        return ""
+    preview = ", ".join(missing[:5]) + ("…" if len(missing) > 5 else "")
+    return (
+        f"Thiếu {field} cho {len(missing)} ảnh ({preview}); không thể tách "
+        "sign-only đáng tin cậy theo model_class_id. Không lọc theo chuỗi W.209."
+    )
+
 
 def list_images(folder: Path | None = None) -> list[Path]:
     folder = folder or IMAGES_DIR
