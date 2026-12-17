@@ -1,0 +1,101 @@
+{
+  "schema_version": 2,
+  "model": {
+    "name": "YOLOv8s 82 lớp (checkpoint chính thức)",
+    "checkpoint": "backend/models/best.pt",
+    "sha256": "A57EA692A4530A3047D85413E9339B30DC826E19E5BECBDEFCB9D7D9FCAE94EC",
+    "classes": 82,
+    "classifier": {
+      "name": "QCVN257 classifier",
+      "checkpoint": "backend/models/best_cls257.pt",
+      "sha256": "09B5BD8DD87353A602EB0F272F61440257E3F418A687E8B8E2993544343C90E6",
+      "classes": 346
+    }
+  },
+  "evaluation": {
+    "source": "preprocessing_output/compare_models_final_review_v2.json",
+    "report_generated_at": "2026-12-13T21:31:11",
+    "dataset": "official82/test",
+    "split": "test",
+    "images": 581,
+    "labels": 581,
+    "gt_boxes": 1712,
+    "classes_with_gt": 41,
+    "total_classes": 82,
+    "imgsz": 640,
+    "batch": 8,
+    "nms_iou": 0.7,
+    "ap_conf": 0.001,
+    "upload_conf": 0.45,
+    "agnostic_nms": true,
+    "device": "cpu",
+    "precision": 0.9048,
+    "recall": 0.886,
+    "map50": 0.9126,
+    "map50_95": 0.6906,
+    "note": "Detector-only benchmark trên official82/test. AP/mAP dùng conf 0.001; NMS IoU 0.7. Không phải điểm của pipeline upload đầy đủ (classifier, fallback, tiling).",
+    "independence_warning": {
+      "official82_is_independent": false,
+      "external_train_vs_official82_val_sha256": {
+        "identical_images": 539,
+        "of_images": 685,
+        "identical_labels": 539,
+        "boxes_affected": 1633
+      },
+      "external_train_vs_official82_test_sha256": {
+        "identical_images": 440,
+        "of_images": 581,
+        "identical_labels": 440,
+        "boxes_affected": 1301
+      },
+      "message": "CẢNH BÁO RÒ RỈ DỮ LIỆU: 539/685 ảnh official82/val và 440/581 ảnh official82/test trùng SHA256 với external_train (nhãn trùng tương ứng). Đây KHÔNG phải tập đánh giá độc lập của checkpoint hiện tại; không diễn giải các chỉ số lịch sử bên dưới như độ chính xác tổng quát hay điểm holdout.",
+      "source": "preprocessing_output/codex_v7_audit_20261215/training_overlap.json"
+    },
+    "upload_threshold": {
+      "conf": 0.45,
+      "nms_iou": 0.7,
+      "precision": 0.9229,
+      "recall": 0.886,
+      "map50": 0.8763,
+      "map50_95": 0.6676,
+      "gt_boxes": 1712,
+      "predictions": 1670,
+      "missed_total": 174,
+      "missed_no_detection": 150,
+      "wrong_class": 24,
+      "note": "Detector-only val tại conf 0.45, NMS IoU 0.7; không gồm classifier tầng 2, fallback hay tiling của pipeline upload."
+    }
+  },
+  "training": {
+    "source": "backend/models/best.pt metadata + outputs/archived_report_plots/vn_traffic_yolov8s_82/args.yaml",
+    "metadata_verified_against_checkpoint": true,
+    "model_name": "yolov8s.pt",
+    "data": "preprocessing_output/data_82.yaml",
+    "project": "runs",
+    "run_name": "vn_traffic_yolov8s_82",
+    "epochs": 60,
+    "imgsz": 640,
+    "batch": 8,
+    "workers": 2,
+    "device": "0",
+    "seed": 0,
+    "optimizer": "AdamW",
+    "fraction": 1.0,
+    "fliplr": 0.5,
+    "flipud": 0.0,
+    "erasing": 0.4,
+    "auto_augment": "randaugment",
+    "scale": 0.5,
+    "mosaic": 1.0,
+    "close_mosaic": 10,
+    "cos_lr": true,
+    "resumed_from": null,
+    "note": "Metadata huấn luyện đã đối chiếu checkpoint best.pt và args.yaml lưu từ lượt train (YOLOv8s, 60 epoch, imgsz=640, batch=8). Lưu ý cấu hình này có fliplr=0.5 và erasing=0.4. Không có benchmark mới nào được tạo trong bản sửa metadata này.",
+    "leakage_warning": "Checkpoint này được train từ data_82.yaml trùng SHA256 539/685 ảnh official82/val và 440/581 ảnh official82/test với external_train; xem evaluation.independence_warning. Không dùng điểm official82 làm bằng chứng độc lập."
+  },
+  "legacy": {
+    "path": "backend/models/metrics_backup_old.json",
+    "reason": "Bản ghi cũ có mAP50 0.9912 không cùng nguồn với checkpoint/đánh giá chính thức; giữ nguyên để đối chiếu, không dùng trong giao diện."
+  },
+  "leakage_warning": "official82/val (539/685 ảnh) và official82/test (440/581 ảnh) trùng SHA256 với external_train; không phải tập độc lập của checkpoint hiện tại. Giữ nguyên số đánh giá lịch sử để đối chiếu, không bịa benchmark mới."
+}

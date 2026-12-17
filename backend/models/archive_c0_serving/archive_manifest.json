@@ -1,0 +1,38 @@
+{
+  "schema": "model-freeze-v3.c0-archive.v1",
+  "archived_at": "2026-12-17T12:46:46",
+  "archive_dir": "backend/models/archive_c0_serving",
+  "description": "Bản sao nguyên byte của C0_serving (detector tốt nhất official82 + classifier cls_v7 + metrics.json cũ) trước khi deploy Model Freeze C2 (det_v3 + cls_v9).",
+  "files": {
+    "best_pt": {
+      "path": "backend/models/archive_c0_serving/best.pt",
+      "size_bytes": 22606308,
+      "sha256": "a57ea692a4530a3047d85413e9339b30dc826e19e5becbdefcb9d7d9fcae94ec",
+      "source": "backend/models/best.pt"
+    },
+    "best_cls257_pt": {
+      "path": "backend/models/archive_c0_serving/best_cls257.pt",
+      "size_bytes": 11925204,
+      "sha256": "09b5bd8dd87353a602eb0f272f61440257e3f418a687e8b8e2993544343c90e6",
+      "source": "backend/models/best_cls257.pt"
+    },
+    "metrics_json": {
+      "path": "backend/models/archive_c0_serving/metrics.json",
+      "size_bytes": 4364,
+      "sha256": "3ea4b03b7596ff4549498958b8632f5966f2c184123356538b8bbdfb0b443728",
+      "source": "backend/models/metrics.json"
+    }
+  },
+  "rollback": {
+    "one_step_command_powershell": "Copy-Item -Force backend/models/archive_c0_serving/best.pt backend/models/best.pt; Copy-Item -Force backend/models/archive_c0_serving/best_cls257.pt backend/models/best_cls257.pt; Copy-Item -Force backend/models/archive_c0_serving/metrics.json backend/models/metrics.json",
+    "steps": [
+      "Copy-Item -Force backend/models/archive_c0_serving/best.pt backend/models/best.pt",
+      "Copy-Item -Force backend/models/archive_c0_serving/best_cls257.pt backend/models/best_cls257.pt",
+      "Copy-Item -Force backend/models/archive_c0_serving/metrics.json backend/models/metrics.json",
+      "Khởi động lại backend để nạp lại C0; xác nhận SHA256 best.pt=a57ea692...94ec, best_cls257.pt=09b5bd8d...90e6, metrics.json=3ea4b03b...3728."
+    ],
+    "untouched_files": [
+      "backend/models/best_cls257_prev.pt"
+    ]
+  }
+}
