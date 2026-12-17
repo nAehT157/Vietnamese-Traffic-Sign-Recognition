@@ -176,7 +176,19 @@
 }
 
 .detect-mode-select {
-  width: 100px;
+  width: 92px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 22px 0 8px;
+  font-size: 12px;
+}
+
+.detect-tool-profile {
+  flex: none;
+}
+
+.detect-profile-select {
+  width: 112px;
   height: 32px;
   min-height: 32px;
   padding: 0 22px 0 8px;

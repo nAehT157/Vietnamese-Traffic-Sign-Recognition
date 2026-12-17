@@ -6,7 +6,8 @@
 
 export const DEFAULT_PARAMS = Object.freeze({
   detector_mode: "yolo",
-  yolo_conf: 0.45,
+  detector_profile: "c2",
+  yolo_conf: 0.35,
   yolo_iou: 0.45,
   yolo_imgsz: 640,
   agnostic_nms: true,

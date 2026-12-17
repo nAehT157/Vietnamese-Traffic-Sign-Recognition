@@ -3,6 +3,8 @@
  * và hover box trên ảnh → highlight dòng kết quả tương ứng.
  */
 
+import { displayCode, displayName } from "./detectionLedger.js";
+
 const ACTIVE_CLASS = "is-active";
 const LINKED_CLASS = "is-linked";
 
@@ -111,10 +113,11 @@ export function createDetectionOverlay({ frame, image, overlay, list }) {
       box.type = "button";
       box.className = "detect-box";
       box.dataset.detIndex = String(index);
-      box.setAttribute("aria-label", `Biển ${det.code || ""} — ${det.name_vi || ""}`);
+      const shownCode = displayCode(det);
+      box.setAttribute("aria-label", `Biển ${shownCode || ""} — ${displayName(det)}`);
       const label = document.createElement("span");
       label.className = "detect-box-label";
-      label.textContent = det.code || "";
+      label.textContent = shownCode || "";
       box.append(label);
       box.addEventListener("mouseenter", () => setActive(index));
       box.addEventListener("mouseleave", clearActive);

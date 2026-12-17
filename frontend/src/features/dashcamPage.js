@@ -6,8 +6,11 @@
 import {
   confidenceSourceLabel,
   confidenceSourceTag,
+  displayCode,
+  displayName,
   escapeHtml,
   isConfirmedDetection,
+  referenceTemplateUrl,
   requiresReview,
   reviewMessage,
 } from "../components/detectionLedger.js";
@@ -382,7 +385,7 @@ export function initDashcamPage() {
       ctx.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
 
       const review = requiresReview(detection);
-      const label = `${review ? "? " : ""}${detection.code || "?"} · ${Math.round((Number(detection.confidence) || 0) * 100)}% · ${confidenceSourceTag(detection)}`;
+      const label = `${review ? "? " : ""}${displayCode(detection) || "?"} · ${Math.round((Number(detection.confidence) || 0) * 100)}% · ${confidenceSourceTag(detection)}`;
       const textWidth = ctx.measureText(label).width;
       const labelHeight = 25;
       const labelX = Math.max(2, Math.min(x1, canvas.width - textWidth - 12));
@@ -528,7 +531,7 @@ export function initDashcamPage() {
     const category = detection.category_vi || detection.category || "Biển báo";
     const categoryClass = detection.category || "";
     const roiUrl = detection.roi_data_url || "";
-    const templateUrl = detection.template_data_url || "";
+    const templateUrl = referenceTemplateUrl(detection);
     const scoreSource = confidenceSourceLabel(detection);
     const reviewText = review
       ? reviewMessage(detection)
@@ -544,8 +547,8 @@ export function initDashcamPage() {
       <span class="dashcam-log-main">
         <span class="dashcam-log-title">
           <span class="dashcam-log-time mono">${escapeHtml(formatTimestamp(new Date(timestamp)))}</span>
-          <span class="signal-tag ${categoryClass}">${escapeHtml(detection.code || "—")}</span>
-          <strong>${escapeHtml(detection.name_vi || "Biển báo")}</strong>
+          <span class="signal-tag ${categoryClass}">${escapeHtml(displayCode(detection) || "—")}</span>
+          <strong>${escapeHtml(displayName(detection))}</strong>
         </span>
         <span class="dashcam-log-meta">${escapeHtml(category)} · ${review ? "Cần kiểm tra" : "Đã xác minh"} · ${escapeHtml(scoreSource)}</span>
       </span>
@@ -607,7 +610,7 @@ export function initDashcamPage() {
     if (!voiceEnabled || !window.speechSynthesis) return;
     if (!isConfirmedDetection(detection)) return;
     const utterance = new SpeechSynthesisUtterance(
-      `Cảnh báo biển báo ${detection.name_vi || detection.code || ""}. Mã ${detection.code || ""}.`
+      `Cảnh báo biển báo ${displayName(detection)}. Mã ${displayCode(detection) || ""}.`
     );
     utterance.lang = "vi-VN";
     utterance.rate = 1;
@@ -619,7 +622,7 @@ export function initDashcamPage() {
     if (!alertBox) return;
     const pct = Math.round((Number(detection.confidence) || 0) * 100);
     if (alertName) {
-      alertName.textContent = `${detection.code || "—"} · ${detection.name_vi || "Biển báo"}`;
+      alertName.textContent = `${displayCode(detection) || "—"} · ${displayName(detection)}`;
     }
     if (alertMeta) {
       alertMeta.textContent = `${detection.category_vi || detection.category || "QCVN 41:2019"} · ${confidenceSourceLabel(detection)}`;
@@ -637,7 +640,7 @@ export function initDashcamPage() {
     const now = Date.now();
     const fresh = [];
     detections.forEach((detection) => {
-      const code = `${detection.code || "—"}:${requiresReview(detection)}`;
+      const code = `${displayCode(detection) || "—"}:${requiresReview(detection)}`;
       const previous = lastSeen.get(code) || 0;
       if (now - previous < LOG_COOLDOWN_MS) return;
       lastSeen.set(code, now);

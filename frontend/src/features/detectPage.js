@@ -35,6 +35,7 @@ export function initDetectPage() {
   const sampleGrid = $("detectSampleGrid");
   const sampleCount = $("sampleCountBadge");
   const modeSelect = $("detectMode");
+  const profileSelect = $("detectProfile");
   const confSlider = $("detectConf");
   const confValue = $("detectConfValue");
   const runBtn = $("detectRunBtn");
@@ -262,8 +263,9 @@ export function initDetectPage() {
 
   function syncControls(state) {
     if (modeSelect) modeSelect.value = state.params.detector_mode || "yolo";
-    if (confSlider) confSlider.value = String(state.params.yolo_conf ?? 0.45);
-    if (confValue) confValue.textContent = Number(state.params.yolo_conf ?? 0.45).toFixed(2);
+    if (profileSelect) profileSelect.value = state.params.detector_profile || "c2";
+    if (confSlider) confSlider.value = String(state.params.yolo_conf ?? 0.35);
+    if (confValue) confValue.textContent = Number(state.params.yolo_conf ?? 0.35).toFixed(2);
   }
 
   function renderAll(state) {
@@ -276,7 +278,8 @@ export function initDetectPage() {
   function updateParamsFromControls() {
     setParams({
       detector_mode: modeSelect?.value || "yolo",
-      yolo_conf: Number(confSlider?.value || 0.45),
+      detector_profile: profileSelect?.value || "c2",
+      yolo_conf: Number(confSlider?.value || 0.35),
     });
   }
 
@@ -362,6 +365,11 @@ export function initDetectPage() {
   }
 
   modeSelect?.addEventListener("change", () => {
+    updateParamsFromControls();
+    scheduleAutoRun(0);
+  });
+
+  profileSelect?.addEventListener("change", () => {
     updateParamsFromControls();
     scheduleAutoRun(0);
   });
