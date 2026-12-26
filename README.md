@@ -4,12 +4,10 @@
 
 ## Chạy giao diện Flask
 
-Các lệnh dưới đây dùng PowerShell tại thư mục gốc của dự án với Python 3.10 trở lên. Để xem giao diện, bạn chỉ cần Flask.
+Mở PowerShell tại thư mục gốc của dự án và chạy hai lệnh sau với Python 3.10 trở lên.
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install "Flask>=3.1,<4"
+pip install -r requirements.txt
 python main.py
 ```
 
@@ -36,10 +34,10 @@ dataset/raw/
 └── classes_vie.txt
 ```
 
-Trong môi trường Python đã kích hoạt, cài các thư viện và chạy lần lượt các lệnh sau. Nếu muốn huấn luyện bằng GPU, hãy cài [PyTorch và torchvision hỗ trợ CUDA](https://pytorch.org/get-started/locally/) trước khi cài `requirements.txt`.
+Nếu muốn huấn luyện bằng GPU, hãy cài [PyTorch và torchvision hỗ trợ CUDA](https://pytorch.org/get-started/locally/) trước khi chạy các lệnh sau.
 
 ```powershell
-python -m pip install -r requirements.txt
+pip install -r requirements.txt
 python scripts/analyze_dataset.py
 python scripts/prepare_dataset.py
 python scripts/preview_augmentation.py
