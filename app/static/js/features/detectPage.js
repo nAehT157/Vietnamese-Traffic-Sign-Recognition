@@ -4,21 +4,17 @@
 
 import { initCameraCapture } from "../components/cameraCapture.js";
 import { createDetectionOverlay } from "../components/boxOverlay.js";
-import { escapeHtml, renderDetections, detectionSummary } from "../components/detectionLedger.js";
+import { renderDetections, detectionSummary } from "../components/detectionLedger.js";
 import { showToast } from "../components/toast.js";
 import {
   getState,
+  modelInputUrl,
+  paramsChanged,
   setParams,
   setSelectedStage,
   subscribe,
 } from "../core/appState.js";
-import { runCurrent, selectFile, selectScene } from "../core/runner.js";
-
-function modeLabel(mode) {
-  if (mode === "yolo") return "YOLO";
-  if (mode === "opencv") return "OpenCV Baseline";
-  return "Hybrid";
-}
+import { runCurrent, selectFile } from "../core/runner.js";
 
 export function initDetectPage() {
   const $ = (id) => document.getElementById(id);
@@ -32,12 +28,10 @@ export function initDetectPage() {
   const sourceResolution = $("detectSourceResolution");
   const fileInput = $("detectFileInput");
   const chooseBtn = $("detectChooseBtn");
-  const sampleGrid = $("detectSampleGrid");
-  const sampleCount = $("sampleCountBadge");
-  const modeSelect = $("detectMode");
-  const profileSelect = $("detectProfile");
   const confSlider = $("detectConf");
   const confValue = $("detectConfValue");
+  const iouSlider = $("detectIou");
+  const iouValue = $("detectIouValue");
   const runBtn = $("detectRunBtn");
   const runLabel = $("detectRunLabel");
   const runNote = $("detectRunNote");
@@ -64,11 +58,9 @@ export function initDetectPage() {
     list: detectionList,
   });
 
-  let lastSamples = null;
   let lastResultRef = null;
-  let autoRunTimer = null;
 
-  initCameraCapture({
+  const camera = initCameraCapture({
     onCapture: (file) => {
       showToast("Đã chụp khung hình từ camera.", { type: "success", timeout: 2400 });
       selectFile(file, { origin: "camera" });
@@ -82,19 +74,18 @@ export function initDetectPage() {
   }
 
   function sourceChipLabel(source) {
-    if (source.type === "upload") {
+    if (source.file) {
       if (source.origin === "camera") return "Camera";
       if (source.origin === "paste") return "Clipboard";
-      if (source.origin === "catalog") return "Mẫu QCVN";
       return "Tệp ảnh";
     }
-    return "Cảnh mẫu";
+    return "Chưa chọn ảnh";
   }
 
   function renderSource(state) {
     const source = state.source;
-    const name = source.label || "Chọn ảnh hoặc cảnh mẫu";
-    const preview = state.lastResult?.stages?.[0]?.image_url || source.previewUrl || "";
+    const name = source.label || "Chưa chọn ảnh";
+    const preview = source.previewUrl || "";
 
     if (sourceImage) {
       if (preview) {
@@ -118,45 +109,6 @@ export function initDetectPage() {
         : "";
     }
 
-    sampleGrid?.querySelectorAll(".sample-thumb").forEach((button) => {
-      const index = Number(button.dataset.sceneIndex);
-      const scene = lastSamples?.[index];
-      const active = source.type === "scene" && scene && scene.id === source.sceneId;
-      button.setAttribute("aria-pressed", String(Boolean(active)));
-    });
-  }
-
-  function renderSamples(state) {
-    const cards = state.bootstrap?.sample_cards || [];
-    if (lastSamples === state.bootstrap?.sample_cards) {
-      renderSource(state);
-      return;
-    }
-    lastSamples = state.bootstrap?.sample_cards || null;
-
-    if (!sampleGrid) return;
-    sampleGrid.innerHTML = cards
-      .map(
-        (scene, index) => `
-        <button type="button" class="sample-thumb" data-scene-index="${index}" aria-pressed="false" title="${escapeHtml(scene.title)} (${escapeHtml(scene.condition)})">
-          <img src="${scene.thumb_url}" alt="${escapeHtml(scene.title)}">
-          <span class="sample-thumb-caption">${escapeHtml(scene.title)}</span>
-        </button>
-      `
-      )
-      .join("");
-
-    sampleGrid.querySelectorAll(".sample-thumb").forEach((button) => {
-      button.addEventListener("click", () => {
-        const scene = cards[Number(button.dataset.sceneIndex)];
-        if (!scene) return;
-        showToast(`Đang nhận diện cảnh: ${scene.title}`, { type: "info", timeout: 2200 });
-        selectScene(scene);
-      });
-    });
-
-    if (sampleCount) sampleCount.textContent = `${cards.length} cảnh`;
-    renderSource(state);
   }
 
   function renderResult(state) {
@@ -175,7 +127,7 @@ export function initDetectPage() {
       if (countBadge) countBadge.textContent = "0 biển báo";
       if (ledgerCount) ledgerCount.textContent = "0 biển báo";
       if (downloadBtn) downloadBtn.disabled = true;
-      if (detectionList) renderDetections([], detectionList);
+      if (detectionList) detectionList.textContent = "Chưa có kết quả.";
       detectionOverlay.clear();
       return;
     }
@@ -186,27 +138,24 @@ export function initDetectPage() {
     }
 
     const detections = result.detections || [];
-    const s4 = result.stages?.[4];
+    const s4 = { image_url: result.annotated_url };
     if (resultImage && s4?.image_url) {
-      resultImage.src = s4.image_url;
+      resultImage.src = result.sahi ? state.source.previewUrl : modelInputUrl(result, state.source);
       resultImage.hidden = false;
       if (resultEmpty) resultEmpty.hidden = true;
     }
 
     if (resultCaption) {
-      resultCaption.textContent = `${modeLabel(result.detector_mode)} · ${Number(result.timing?.total_ms || 0).toFixed(1)} ms`;
+      resultCaption.textContent = `YOLO11m · ${Number(result.timing?.total_ms || 0).toFixed(1)} ms`;
     }
     if (resultInfo) {
       const resolution = result.resolution || { width: 0, height: 0 };
-      const inf = result.inference || {};
-      const device = inf.detector_device ? ` · ${inf.detector_device}` : "";
-      const fallback = inf.fallback_used ? " · CPU fallback" : "";
-      resultInfo.textContent = `${resolution.width} × ${resolution.height} · ${detections.length} ROI · ${result.metrics?.psnr_clahe_db ?? "—"} dB PSNR${device}${fallback}`;
+      resultInfo.textContent = `${resolution.width} × ${resolution.height} · ${detections.length} biển báo`;
     }
-    if (resultMode) resultMode.textContent = result.engine_mode || "";
+    if (resultMode) resultMode.textContent = result.params.experiment + " · YOLO11m";
     const summary = detectionSummary(detections);
-    if (countBadge) countBadge.textContent = `${summary.total} vùng · ${summary.verified} xác minh · ${summary.pending} cần kiểm tra`;
-    if (ledgerCount) ledgerCount.textContent = `${summary.total} vùng · ${summary.verified} xác minh`;
+    if (countBadge) countBadge.textContent = `${summary.total} biển báo`;
+    if (ledgerCount) ledgerCount.textContent = `${summary.total} biển báo`;
     if (downloadBtn) downloadBtn.disabled = !s4?.image_url;
     detectionOverlay.sync(detections, result.resolution);
   }
@@ -224,7 +173,7 @@ export function initDetectPage() {
       return;
     }
 
-    if (runBtn) runBtn.disabled = false;
+    if (runBtn) runBtn.disabled = !state.source.file || !state.health.yolo_loaded;
     if (runLabel) runLabel.textContent = "Thực thi";
     if (loading) loading.hidden = true;
 
@@ -235,51 +184,47 @@ export function initDetectPage() {
         runNote.classList.add("is-error");
       }
     } else if (state.lastResult) {
-      const inf = state.lastResult.inference || {};
-      const inferenceError = inf.errors?.length
-        ? ` · Lỗi suy luận: ${inf.errors[0]}${inf.fallback_used ? " (đã chuyển CPU)" : ""}`
-        : "";
-      setStatus(inf.status === "error" ? "error" : "ok", inf.status === "error" ? "Lỗi suy luận" : "Hoàn tất");
+      const applied = state.lastResult.params;
+      const changed = paramsChanged(applied, state.params);
+      setStatus(changed ? "pending" : "ok", changed ? "Cần chạy lại" : "Hoàn tất");
       if (runNote) {
-        const context = state.lastResult.board ? "Bảng minh họa · " : "";
-        const summary = detectionSummary(state.lastResult.detections || []);
-        runNote.textContent = `${context}${summary.total} vùng phát hiện · ${summary.verified} xác minh · ${summary.pending} cần kiểm tra trong ${Number(state.lastResult.timing?.total_ms || 0).toFixed(1)} ms${inferenceError}`;
-        runNote.classList.toggle("is-error", Boolean(inf.errors?.length));
+        runNote.textContent = `${state.lastResult.detections.length} biển báo · ${Number(state.lastResult.timing?.total_ms || 0).toFixed(1)} ms`;
+        runNote.classList.remove("is-error");
       }
-    } else if (state.health.online === false) {
-      setStatus("error", "Mất kết nối API");
+    } else if (state.health.error) {
+      setStatus("error", "Chưa sẵn sàng");
       if (runNote) {
-        runNote.textContent = "Không kết nối được tới /api/v1/health. Kiểm tra backend rồi tải lại trang.";
+        runNote.textContent = state.health.error;
         runNote.classList.add("is-error");
       }
     } else {
       setStatus("", "Sẵn sàng");
       if (runNote) {
-        runNote.textContent = "Sẵn sàng. Thay đổi phương pháp hoặc conf sẽ tự động cập nhật kết quả.";
+        runNote.textContent = "Chọn ảnh để nhận diện.";
         runNote.classList.remove("is-error");
       }
     }
   }
 
   function syncControls(state) {
-    if (modeSelect) modeSelect.value = state.params.detector_mode || "yolo";
-    if (profileSelect) profileSelect.value = state.params.detector_profile || "c2";
-    if (confSlider) confSlider.value = String(state.params.yolo_conf ?? 0.35);
-    if (confValue) confValue.textContent = Number(state.params.yolo_conf ?? 0.35).toFixed(2);
+    if (confSlider) confSlider.value = String(state.params.yolo_conf ?? 0.25);
+    if (confValue) confValue.textContent = Number(state.params.yolo_conf ?? 0.25).toFixed(2);
+    if (iouSlider) iouSlider.value = String(state.params.yolo_iou ?? 0.70);
+    if (iouValue) iouValue.textContent = Number(state.params.yolo_iou ?? 0.70).toFixed(2);
   }
 
   function renderAll(state) {
+    $("detectExperiment").textContent = state.params.experiment;
     syncControls(state);
-    renderSamples(state);
+    renderSource(state);
     renderResult(state);
     renderStatus(state);
   }
 
   function updateParamsFromControls() {
     setParams({
-      detector_mode: modeSelect?.value || "yolo",
-      detector_profile: profileSelect?.value || "c2",
-      yolo_conf: Number(confSlider?.value || 0.35),
+      yolo_conf: Number(confSlider?.value ?? 0.25),
+      yolo_iou: Number(iouSlider?.value ?? 0.70),
     });
   }
 
@@ -353,37 +298,8 @@ export function initDetectPage() {
     }
   });
 
-  function scheduleAutoRun(delay = 0) {
-    if (autoRunTimer) window.clearTimeout(autoRunTimer);
-    const state = getState();
-    if (!state.source.file && !state.source.sceneId) return;
-    autoRunTimer = window.setTimeout(() => {
-      autoRunTimer = null;
-      if (getState().running) return;
-      runCurrent({ reason: "auto-params" });
-    }, delay);
-  }
-
-  modeSelect?.addEventListener("change", () => {
-    updateParamsFromControls();
-    scheduleAutoRun(0);
-  });
-
-  profileSelect?.addEventListener("change", () => {
-    updateParamsFromControls();
-    scheduleAutoRun(0);
-  });
-
-  confSlider?.addEventListener("input", () => {
-    if (confValue) confValue.textContent = Number(confSlider.value).toFixed(2);
-    updateParamsFromControls();
-    scheduleAutoRun(360);
-  });
-
-  confSlider?.addEventListener("change", () => {
-    updateParamsFromControls();
-    scheduleAutoRun(0);
-  });
+  confSlider?.addEventListener("input", updateParamsFromControls);
+  iouSlider?.addEventListener("input", updateParamsFromControls);
 
   runBtn?.addEventListener("click", runDetection);
 
@@ -393,7 +309,7 @@ export function initDetectPage() {
 
   downloadBtn?.addEventListener("click", () => {
     const result = getState().lastResult;
-    const s4 = result?.stages?.[4];
+    const s4 = { image_url: result?.annotated_url };
     if (!s4?.image_url) return;
     const state = getState();
     const base =
@@ -415,6 +331,7 @@ export function initDetectPage() {
   renderAll(getState());
 
   return {
+    onLeave() { camera?.close(); },
     onEnter() {
       renderAll(getState());
     },

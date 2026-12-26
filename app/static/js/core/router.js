@@ -1,11 +1,11 @@
 /**
  * Hash router for the three VN-TSR pages.
  *   #detect     · Nhận diện biển báo (default)
- *   #pipeline   · Phân tích S0–S4
- *   #experiment · Thực nghiệm & QCVN
+ *   #pipeline   · Phân tích xử lý ảnh
+ *   #webcam · Webcam
  */
 
-export const ROUTES = ["detect", "pipeline", "experiment"];
+export const ROUTES = ["detect", "pipeline", "webcam"];
 
 export const ROUTE_META = {
   detect: {
@@ -13,12 +13,12 @@ export const ROUTE_META = {
     documentTitle: "Nhận diện biển báo · VN-TSR",
   },
   pipeline: {
-    title: "Phân tích S0–S4",
-    documentTitle: "Phân tích xử lý ảnh S0–S4 · VN-TSR",
+    title: "Phân tích xử lý ảnh",
+    documentTitle: "Phân tích xử lý ảnh · VN-TSR",
   },
-  experiment: {
-    title: "Mô phỏng Camera & Thực nghiệm",
-    documentTitle: "Mô phỏng Camera & Thực nghiệm · VN-TSR",
+  webcam: {
+    title: "Webcam",
+    documentTitle: "Webcam · VN-TSR",
   },
 };
 
@@ -59,6 +59,7 @@ function applyRoute(route) {
 
 export function initRouter({ onChange } = {}) {
   const handleRoute = ({ scroll = true } = {}) => {
+    if (location.hash === "#experiment") history.replaceState(null, "", "#webcam");
     const route = currentRoute();
 
     if (!window.location.hash || !ROUTES.includes(window.location.hash.replace(/^#/, ""))) {

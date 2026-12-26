@@ -1,0 +1,21 @@
+weights: models/best.pt
+dataset: dataset/processed
+output: outputs/experiments
+ap_conf: 0.001
+fixed_conf: 0.25
+nms_iou: 0.70
+small_area_px: 1024
+dark_mean_gray: 90
+noise_sigma: [5, 10, 20]
+seed: 42
+filters:
+  diameter: 5
+  sigma_color: 40
+  sigma_space: 40
+  clip_limit: 2.0
+  grid: 8
+  gamma: 0.8
+sahi:
+  slice_size: 640
+  slice_overlap: 0.20
+merge_candidates: [0.50, 0.65]

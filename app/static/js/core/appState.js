@@ -5,45 +5,23 @@
  */
 
 export const DEFAULT_PARAMS = Object.freeze({
-  detector_mode: "yolo",
-  detector_profile: "c2",
-  yolo_conf: 0.35,
-  yolo_iou: 0.45,
-  yolo_imgsz: 640,
-  agnostic_nms: true,
-
-  enable_bilateral: true,
-  bilateral_d: 5,
+  experiment: "E0",
+  slice_size: 640,
+  slice_overlap: 0.2,
+  merge_iou: 0.5,
+  sahi_filter: "E1",
+  diameter: 5,
   sigma_color: 40,
   sigma_space: 40,
-
-  enable_clahe: true,
-  clahe_clip: 2.0,
-  clahe_grid: 8,
-
-  noise_sigma: 0,
-  blur_kernel: 1,
-  brightness_shift: 0,
-  rotate_deg: 0,
-});
-
-export const DEFAULT_IMAGE_PARAMS = Object.freeze({
-  enable_bilateral: DEFAULT_PARAMS.enable_bilateral,
-  bilateral_d: DEFAULT_PARAMS.bilateral_d,
-  sigma_color: DEFAULT_PARAMS.sigma_color,
-  sigma_space: DEFAULT_PARAMS.sigma_space,
-  enable_clahe: DEFAULT_PARAMS.enable_clahe,
-  clahe_clip: DEFAULT_PARAMS.clahe_clip,
-  clahe_grid: DEFAULT_PARAMS.clahe_grid,
-  noise_sigma: DEFAULT_PARAMS.noise_sigma,
-  blur_kernel: DEFAULT_PARAMS.blur_kernel,
-  brightness_shift: DEFAULT_PARAMS.brightness_shift,
-  rotate_deg: DEFAULT_PARAMS.rotate_deg,
+  clip_limit: 2,
+  grid: 8,
+  gamma: 0.8,
+  yolo_conf: 0.25,
+  yolo_iou: 0.70,
 });
 
 const initialSource = Object.freeze({
-  type: "scene",
-  sceneId: null,
+  type: "upload",
   file: null,
   label: "Chưa chọn ảnh",
   previewUrl: "",
@@ -114,22 +92,13 @@ export function setSource(source) {
     if (previousObjectUrl && previousObjectUrl !== nextSource.objectUrl) {
       URL.revokeObjectURL(previousObjectUrl);
     }
-    return { source: nextSource };
+    return { source: nextSource, lastResult: null, lastLatencyMs: 0, lastError: "", running: false };
   });
 }
 
 export function setParams(patch) {
   update((current) => ({
     params: { ...current.params, ...patch },
-  }));
-}
-
-export function resetImageParams() {
-  update((current) => ({
-    params: {
-      ...current.params,
-      ...DEFAULT_IMAGE_PARAMS,
-    },
   }));
 }
 
@@ -164,4 +133,12 @@ export function basename(path) {
   if (!path) return "";
   const parts = String(path).split(/[\\/]/);
   return parts[parts.length - 1] || "";
+}
+
+export function paramsChanged(applied, current) {
+  return Object.keys(DEFAULT_PARAMS).some(key => applied[key] !== current[key]);
+}
+
+export function modelInputUrl(result, source) {
+  return result.stages.S2 || result.stages.S1 || source.previewUrl;
 }

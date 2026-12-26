@@ -6,3 +6,4 @@ Pillow>=9.1
 PyYAML>=6
 matplotlib>=3.5
 opencv-python>=4.6
+sahi==0.18.0

@@ -1,0 +1,49 @@
+.webcam-layout {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+}
+.webcam-layout .card { min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.webcam-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.webcam-bar h1, .webcam-bar h2 { margin: 0 auto 0 0; font-size: 16px; }
+.webcam-bar h1 { font-size: 18px; }
+.webcam-screen {
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  border-radius: 10px;
+  background: #0c1915;
+  color: #effaf6;
+  overflow: hidden;
+}
+#webcamCanvas { width: 100%; height: 100%; object-fit: contain; }
+#webcamEmpty { text-align: center; padding: 16px; }
+#webcamEmpty svg { color: #82c8b1; margin: 0 auto 18px; display: block; }
+#webcamEmpty strong { font-size: 17px; }
+#webcamEmpty p { color: #b6ccc4; margin: 10px auto 0; font-size: 13px; }
+#webcamStats { justify-content: space-between; font-size: 13px; color: var(--ink-secondary); }
+.webcam-layout .webcam-panel { overflow: auto; }
+.webcam-panel .webcam-bar { border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+.webcam-panel input { accent-color: var(--brand); width: 100%; }
+.webcam-panel output { float: right; font-family: var(--font-mono); }
+#webcamList { color: var(--ink-secondary); }
+#webcamList div { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+#webcamList span { color: var(--brand); font-family: var(--font-mono); }
+@media (max-width: 1199px) {
+  .webcam-layout { height: auto; }
+  .webcam-screen { min-height: 320px; height: 55vh; flex: none; }
+}
+@media (max-width: 850px) {
+  .webcam-layout { grid-template-columns: 1fr; grid-template-rows: auto auto; }
+  .webcam-layout .card { padding: 12px; }
+  .webcam-screen { height: auto; aspect-ratio: 4/3; min-height: 225px; }
+  .webcam-bar h1 { width: 100%; }
+  #webcamToggle { margin-left: auto; }
+  #webcamStats { font-size: 11px; gap: 4px; }
+}
+
+body:has(#page-webcam:not([hidden])) .header-badge:has(#headerLatency) { display: none; }
