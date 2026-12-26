@@ -1,0 +1,35 @@
+# Cau hinh dung chung cho xem truoc va huan luyen YOLO11m.
+model: yolo11m.pt
+epochs: 80
+patience: 15
+batch: 8
+optimizer: AdamW
+lr0: 0.001
+cos_lr: true
+amp: true
+workers: 2
+plots: true
+save: true
+val: true
+imgsz: 960
+rect: false
+seed: 42
+degrees: 5.0
+translate: 0.1
+scale: 0.4
+hsv_h: 0.015
+hsv_s: 0.5
+hsv_v: 0.4
+
+# Tat cac phep bien doi ngoai ke hoach.
+flipud: 0.0
+fliplr: 0.0
+mosaic: 0.0
+close_mosaic: 0
+mixup: 0.0
+cutmix: 0.0
+copy_paste: 0.0
+shear: 0.0
+perspective: 0.0
+bgr: 0.0
+augmentations: []  # Tat cac phep mac dinh cua Albumentations, ke ca CLAHE.
