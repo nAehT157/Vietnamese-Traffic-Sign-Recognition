@@ -7,13 +7,13 @@
   <meta name="description" content="VN-TSR — Nhận dạng biển báo giao thông Việt Nam QCVN 41:2019 trên ảnh tĩnh với chuỗi xử lý ảnh số S0 → S4.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230F3D32'/%3E%3Cpath d='M20 12h24l8 8v24l-8 8H20l-8-8V20z' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M32 22v13' stroke='%23fff' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='44' r='3' fill='%23fff'/%3E%3C/svg%3E">
   <title>Nhận diện biển báo · VN-TSR</title>
-  <link rel="stylesheet" href="/src/styles/fonts.css">
-  <link rel="stylesheet" href="/src/styles/tokens.css">
-  <link rel="stylesheet" href="/src/styles/base.css">
-  <link rel="stylesheet" href="/src/styles/layout.css">
-  <link rel="stylesheet" href="/src/styles/components.css">
-  <link rel="stylesheet" href="/src/styles/workspace.css">
-  <link rel="stylesheet" href="/src/styles/viewport.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/fonts.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/layout.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/components.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/viewport.css') }}">
 </head>
 <body>
   <!-- ============================ HEADER ============================ -->
@@ -885,6 +885,6 @@
 
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
 
-  <script type="module" src="/src/main.js"></script>
+  <script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
 </body>
 </html>
